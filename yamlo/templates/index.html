@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; }
+    }
+    body { font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 24px 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    footer { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 12px; font-size: 14px; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>yamlo</h1>
+  <div class="muted">yet another music library organizer · {{ s.version }}</div>
+  <dl>
+    <dt>Albums</dt>
+    {% if s.library.ok %}
+      <dd>{{ "{:,}".format(s.library["albums"]) }}</dd>
+      <dt>Tracks</dt>
+      <dd>{{ "{:,}".format(s.library["items"]) }}</dd>
+    {% else %}
+      <dd class="bad">beets library: {{ s.library.error }}</dd>
+    {% endif %}
+    <dt>Tasks</dt>
+    <dd>{% if s.tasks %}{% for k, v in s.tasks.items() %}{{ k }} {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}{% else %}none yet{% endif %}</dd>
+    <dt>Worker</dt>
+    {% if s.workers %}
+      {% set w = s.workers[0] %}
+      <dd class="{{ 'bad' if w.age_seconds is none or w.age_seconds > 120 else '' }}">{{ w.name }}, seen {{ w.age_seconds }} s ago</dd>
+    {% else %}
+      <dd class="bad">never seen</dd>
+    {% endif %}
+  </dl>
+  <footer class="muted">{{ s.time }} UTC · <a href="/api/v1/status">status as JSON</a> · <a href="/api/v1/docs">API</a></footer>
+</main>
+</body>
+</html>
