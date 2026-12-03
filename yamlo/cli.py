@@ -1,4 +1,4 @@
-"""yamlo web | worker | migrate | task <kind>"""
+"""yamlo web | worker | migrate | task <kind> | fixtures <dir>"""
 
 import argparse
 import json
@@ -15,6 +15,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("web", help="the web UI and API")
     sub.add_parser("worker", help="runs queued tasks")
     sub.add_parser("migrate", help="creates or upgrades the database, then exits")
+    f = sub.add_parser("fixtures", help="writes a small test collection of sine tones")
+    f.add_argument("dir")
     t = sub.add_parser("task", help="queues a task")
     t.add_argument("kind", choices=sorted(tasks.KINDS))
     t.add_argument("--args", default="{}", help="JSON arguments")
@@ -23,6 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = load()
 
+    if args.cmd == "fixtures":
+        from pathlib import Path
+
+        from .fixtures import make
+
+        print(make(Path(args.dir)))
+        return 0
     if args.cmd == "migrate":
         version = db.migrate(db.connect(settings.app_db))
         print(f"schema version {version}")
