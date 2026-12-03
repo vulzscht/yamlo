@@ -1,0 +1,253 @@
+"""The audio of a file, apart from its tags: a hash that tag edits never
+change, and whether the audio decodes.
+
+The hash, by container:
+  flac       the STREAMINFO MD5 of the PCM (written by the encoder; tag
+             edits never touch it, and `flac -t` proves the audio matches it)
+  mp3, mp2   MD5 of the bytes between the ID3v2 tag and the trailing tags
+             (ID3v1, APEv2, Lyrics3): the MPEG frames themselves, the
+             Xing/LAME info frame included
+  m4a/mp4    MD5 of the mdat payload
+  else       MD5 of ffmpeg's decoded PCM
+
+The decode rules decide what a file that fails a full decode gets: "stop"
+(a person looks at it), or "ignored: <why>" for damage that is only in the
+tags, an empty or tags-only file, an ALAC's empty last frame, or a lossy
+file with at most five bad frames (an old rip's audible click is not worth
+stopping a whole artist for).
+"""
+
+import hashlib
+import os
+import struct
+import subprocess
+import threading
+
+from mutagen.flac import FLAC
+
+from .text import LOSSLESS_CODECS, alac_empty_tail, ext_of
+
+MAX_BAD_FRAMES = 5
+
+
+def md5_span(fh, start: int, end: int) -> str:
+    h = hashlib.md5()
+    fh.seek(start)
+    left = end - start
+    while left > 0:
+        b = fh.read(min(left, 8 << 20))
+        if not b:
+            break
+        h.update(b)
+        left -= len(b)
+    return h.hexdigest()
+
+
+def mp3_span(fh, size: int) -> tuple[int, int]:
+    """(start, end) of the audio between an ID3v2 head and ID3v1, APEv2 and
+    Lyrics3 tails. Works for a FLAC with an ID3 tag in front, too."""
+    fh.seek(0)
+    head = fh.read(10)
+    start = 0
+    while head[:3] == b"ID3" and len(head) == 10:
+        sz = (head[6] & 0x7F) << 21 | (head[7] & 0x7F) << 14 | (head[8] & 0x7F) << 7 | (head[9] & 0x7F)
+        start += 10 + sz + (10 if head[5] & 0x10 else 0)
+        fh.seek(start)
+        head = fh.read(10)
+    end = size
+    while end - start > 128:
+        fh.seek(end - 128)
+        if fh.read(3) == b"TAG":
+            end -= 128
+            continue
+        fh.seek(end - 32)
+        footer = fh.read(32)
+        if footer[:8] == b"APETAGEX":
+            tsize = struct.unpack("<I", footer[12:16])[0]
+            flags = struct.unpack("<I", footer[20:24])[0]
+            end -= tsize + (32 if flags & 0x80000000 else 0)
+            continue
+        fh.seek(end - 15)
+        tail = fh.read(15)
+        if tail[6:] == b"LYRICS200":
+            end -= int(tail[:6]) + 15
+            continue
+        break
+    return start, end
+
+
+def mp4_mdat(fh, size: int) -> tuple[int, int]:
+    pos = 0
+    while pos + 8 <= size:
+        fh.seek(pos)
+        hdr = fh.read(16)
+        sz, typ = struct.unpack(">I4s", hdr[:8])
+        hl = 8
+        if sz == 1:
+            sz, hl = struct.unpack(">Q", hdr[8:16])[0], 16
+        elif sz == 0:
+            sz = size - pos
+        if typ == b"mdat":
+            return pos + hl, pos + sz
+        if sz < 8:
+            break
+        pos += sz
+    raise ValueError("no mdat")
+
+
+def tags_only(path: str) -> bool:
+    """True for a file with no audio between its tags: a 128-byte ID3v1
+    placeholder (a #dummy.mp3)."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        start, end = mp3_span(fh, size)
+        fh.seek(start)
+        rest = fh.read(129)
+    return end <= start or (len(rest) == 128 and rest[:3] == b"TAG")
+
+
+def decodes_without_tags(path: str) -> bool:
+    """Decode a FLAC or MP3 with its ID3v2 head and ID3v1/APEv2/Lyrics3 tail
+    cut off, streamed to the decoder; the file is not changed. An ID3 tag in
+    front of a FLAC, or a broken ID3 frame (a bad BOM), fails the plain
+    decode and not this one. For FLAC a pass also checks the STREAMINFO MD5:
+    the audio is bit-exact."""
+    ext = ext_of(path)
+    with open(path, "rb") as fh:
+        start, end = mp3_span(fh, os.path.getsize(path))
+        if ext == "flac":
+            fh.seek(start)
+            i = fh.read(1 << 20).find(b"fLaC")
+            if i < 0:
+                return False
+            start += i
+    if end <= start:
+        return False
+    if ext == "flac":
+        cmd = ["flac", "-t", "-s", "-"]
+    elif ext == "mp3":
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-f", "mp3", "-i", "pipe:0",
+               "-map", "0:a:0", "-f", "null", "-"]  # fmt: skip
+    else:
+        return False
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    def feed() -> None:
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                left = end - start
+                while left > 0:
+                    b = fh.read(min(left, 8 << 20))
+                    if not b:
+                        break
+                    p.stdin.write(b)
+                    left -= len(b)
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+
+    t = threading.Thread(target=feed, daemon=True)
+    t.start()
+    err = p.stderr.read()
+    rc = p.wait(timeout=1800)
+    t.join()
+    return rc == 0 and (ext == "flac" or not err.strip())
+
+
+def pcm_md5(path: str) -> str | None:
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-f", "md5", "-"],
+                       capture_output=True, timeout=1800)  # fmt: skip
+    out = r.stdout.decode().strip()
+    return out[4:] if r.returncode == 0 and out.startswith("MD5=") else None
+
+
+def audio_hash(path: str) -> tuple[str, str]:
+    """(kind, hash) of the audio alone; ("empty", "") for a 0-byte file and
+    ("error", <first words of the decoder's complaint>) when nothing reads it."""
+    ext = ext_of(path)
+    size = os.path.getsize(path)
+    if size == 0:
+        return "empty", ""
+    try:
+        if ext == "flac":
+            m = FLAC(path).info.md5_signature
+            if m:
+                return "flac-md5", f"{m:032x}"
+        if ext in ("mp3", "mp2"):
+            with open(path, "rb") as fh:
+                a, b = mp3_span(fh, size)
+                return "mpeg-frames", md5_span(fh, a, b)
+        if ext in ("m4a", "mp4", "m4b", "alac"):
+            with open(path, "rb") as fh:
+                a, b = mp4_mdat(fh, size)
+                return "mdat", md5_span(fh, a, b)
+    except Exception:  # noqa: BLE001 -- fall through to a decode
+        pass
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-f", "md5", "-"],
+                       capture_output=True, timeout=1800)  # fmt: skip
+    out = r.stdout.decode().strip()
+    if r.returncode != 0 or not out.startswith("MD5="):
+        return "error", " ".join(r.stderr.decode("utf-8", "replace").split())[:200]
+    return "pcm-md5", out[4:]
+
+
+def m4a_codec(path: str) -> str:
+    """The audio codec of an .m4a; "" when ffprobe cannot read it (no moov)."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+                        "-of", "csv=p=0", path], capture_output=True, timeout=120)  # fmt: skip
+    return r.stdout.decode().strip()
+
+
+def is_alac(path: str) -> bool:
+    return m4a_codec(path) == "alac"
+
+
+def flac_ok(path: str) -> bool:
+    """`flac -t`: the file decodes and its audio matches its STREAMINFO MD5."""
+    r = subprocess.run(["flac", "-t", "-s", path], capture_output=True, timeout=1800)
+    return r.returncode == 0
+
+
+def bad_packets(path: str) -> tuple[int, list[str]]:
+    """How many packets ffmpeg fails to decode, and its error lines: one per
+    bad frame ("Error submitting packet to decoder", "Decoding error");
+    without those, any error line counts as one. A file that does not decode
+    to its end counts 1000 more."""
+    r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0",
+                        "-f", "null", "-"], capture_output=True, timeout=1800)  # fmt: skip
+    lines = [ln for ln in r.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+    if r.returncode != 0:
+        return len(lines) + 1000, lines
+    # an ID3 frame ffmpeg cannot read is a tag, not a frame of audio
+    audio = [ln for ln in lines if not any(t in ln for t in ("BOM value", "Error reading frame",
+                                                                "Error reading comment frame"))]  # fmt: skip
+    packets = sum("Error submitting packet" in ln or "Decoding error" in ln for ln in audio)
+    return packets or len(audio), lines
+
+
+def decode_verdict(path: str, size: int, codec: str, scan_err: str | None) -> str:
+    """What a file that failed a full decode gets: "stop", or "ignored: <why>",
+    however many files of an album have it."""
+    if scan_err == "empty file":
+        return "ignored: empty file"
+    if tags_only(path):
+        return "ignored: tags only, no audio"
+    if scan_err:
+        return "stop"
+    if ext_of(path) in ("flac", "mp3") and decodes_without_tags(path):
+        return "ignored: bad tags, audio clean without them"
+    if codec in LOSSLESS_CODECS and codec != "alac":
+        return "stop"
+    n, lines = bad_packets(path)
+    if codec == "alac":
+        if n == 1 and "invalid samples per frame: 0" in "\n".join(lines) and alac_empty_tail(path):
+            return "ignored: empty last ALAC frame"
+        return "stop"
+    if n == 0:
+        return "ignored: bad tags, audio decodes to the end"
+    return f"ignored: {n} bad frame{'s' if n > 1 else ''}" if n <= MAX_BAD_FRAMES else "stop"
