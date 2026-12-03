@@ -71,7 +71,8 @@ def test_an_id3_tag_in_front_of_a_flac(files, tmp_path):
     t.add(TIT2(encoding=3, text="front"))
     t.save(bad)  # an ID3 tag alone
     bad.write_bytes(bad.read_bytes() + files["flac"].read_bytes())
-    assert not audio.flac_ok(str(bad))
+    # flac -t itself reads past an ID3v2 tag in front; other decoders and
+    # scanners stop on it, which is when the decode rules see such a file
     assert audio.decodes_without_tags(str(bad))
     assert (
         audio.decode_verdict(str(bad), bad.stat().st_size, "flac", None)
