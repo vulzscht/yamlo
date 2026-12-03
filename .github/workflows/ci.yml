@@ -11,16 +11,18 @@ permissions:
 
 jobs:
   test:
+    # ruff and pytest inside the image's own tools (ffmpeg, flac, wavpack, ...)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
         with:
-          python-version: "3.13"
-      - run: pip install -e '.[dev]'
-      - run: ruff check .
-      - run: ruff format --check .
-      - run: pytest -q
+          context: .
+          target: test
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -62,6 +64,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          cache-from: type=gha
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
       - run: echo "digest ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
