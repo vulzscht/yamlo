@@ -5,15 +5,19 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import __version__
+
+TB = 10**12
+
 
 @dataclass(frozen=True)
 class Settings:
     # where yamlo keeps its own database (app.db); must be on a local or
     # block volume, never NFS (SQLite locking)
     data_dir: Path
-    # beets' library database, opened read-only
+    # beets' library database, opened read-only by the web side
     beets_library: Path | None
-    # the root of the music collection (not used before phase 1)
+    # the root of the music collection: one mount, so a move is a rename
     music_root: Path | None
     host: str
     port: int
@@ -22,6 +26,23 @@ class Settings:
     worker_stale_seconds: int
     # how often an idle worker looks for work
     worker_poll_seconds: float
+    # where the library work keeps its per-artist state (plans, manifests,
+    # move logs); defaults to <music_root>/_yamlo
+    work_dir: Path | None = None
+    # the library beets lays out, and the inbox for what it did not take
+    library_dir: Path | None = None
+    inbox_dir: Path | None = None
+    # beets' configuration directory (config.yaml, library.db)
+    beets_dir: Path | None = None
+    # where .torrent files are kept, by infohash
+    torrents_dir: Path | None = None
+    # no writing step starts, and a running one stops between steps, below
+    # this much free space on the collection's volume
+    min_free_bytes: int = TB
+    # parallel decodes and hashes
+    workers: int = 4
+    # sent to MusicBrainz, Discogs and the rest; they ask for a contact
+    user_agent: str = f"yamlo/{__version__} ( https://github.com/vulzscht/yamlo )"
 
     @property
     def app_db(self) -> Path:
@@ -34,12 +55,21 @@ def _path(name: str) -> Path | None:
 
 
 def load() -> Settings:
+    music = _path("YAMLO_MUSIC_ROOT")
     return Settings(
         data_dir=_path("YAMLO_DATA_DIR") or Path("./data"),
         beets_library=_path("YAMLO_BEETS_LIBRARY"),
-        music_root=_path("YAMLO_MUSIC_ROOT"),
+        music_root=music,
         host=os.environ.get("YAMLO_HOST", "0.0.0.0"),
         port=int(os.environ.get("YAMLO_PORT", "8080")),
         worker_stale_seconds=int(os.environ.get("YAMLO_WORKER_STALE_SECONDS", "120")),
         worker_poll_seconds=float(os.environ.get("YAMLO_WORKER_POLL_SECONDS", "5")),
+        work_dir=_path("YAMLO_WORK_DIR") or (music / "_yamlo" if music else None),
+        library_dir=_path("YAMLO_LIBRARY_DIR"),
+        inbox_dir=_path("YAMLO_INBOX_DIR"),
+        beets_dir=_path("YAMLO_BEETS_DIR"),
+        torrents_dir=_path("YAMLO_TORRENTS_DIR"),
+        min_free_bytes=int(float(os.environ.get("YAMLO_MIN_FREE_BYTES", str(TB)))),
+        workers=int(os.environ.get("YAMLO_WORKERS", "4")),
+        user_agent=os.environ.get("YAMLO_USER_AGENT", "").strip() or Settings.user_agent,
     )
