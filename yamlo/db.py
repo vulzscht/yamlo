@@ -117,6 +117,17 @@ MIGRATIONS = [
     );
     CREATE INDEX results_album ON results (album_id, id);
     """,
+    # 4: an Idempotency-Key sent with a request that creates a task, and the
+    # task it created: the same key again returns that task
+    """
+    CREATE TABLE idempotency (
+        key TEXT PRIMARY KEY,
+        route TEXT NOT NULL,
+        task_id INTEGER NOT NULL REFERENCES tasks (id),
+        who TEXT NOT NULL DEFAULT '',
+        at TEXT NOT NULL
+    );
+    """,
 ]
 
 

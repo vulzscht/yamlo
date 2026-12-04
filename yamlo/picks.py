@@ -1009,11 +1009,11 @@ def source_root(pl: Place, folder: str) -> tuple[str, list[tuple[str, str]]]:
 
 
 def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugins: list[str] | None = None,
-         holder: str | None = None) -> dict:  # fmt: skip
+         holder: str | None = None, task_id: int | None = None) -> dict:  # fmt: skip
     """Take an imported pick back into its inbox folder. Raises UndoRefused
     (nothing moved) when it cannot. Returns what it did (or would do) and
     `beet_remove`, the command a person runs to drop the album from beets'
-    database."""
+    database. holder: the caller holds the work dir's lock already."""
     c = card(conn, album_id)
     pl = place(settings, c)
     root, pairs = source_root(pl, c["folder"])
@@ -1089,22 +1089,25 @@ def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugi
         for i in ids:
             row = card(conn, i)
             record(conn, i, None, "undone", row["value"] or "", tracks, f"taken back from {album}")
-        tasks.event(conn, "pick undone", who, album=album, cards=ids, tracks=tracks)
+        tasks.event(conn, "pick undone", who, task_id, album=album, cards=ids, tracks=tracks,
+                    beet_remove=out["beet_remove"])  # fmt: skip
     finally:
         if lk:
             os.unlink(lk)
     return out
 
 
-def reimport(conn, settings, album_id: str, who: str = "", **opts) -> dict:
+def reimport(conn, settings, album_id: str, who: str = "", holder: str | None = None, task_id: int | None = None,
+             **opts) -> dict:  # fmt: skip
     """Undo (when the card is imported), then the import again with -I, once
     beets no longer lists the album taken back. {"undo": ..., "task": id}, or
-    {"undo": ..., "waiting_for": the `beet remove` a person runs first}."""
+    {"undo": ..., "waiting_for": the `beet remove` a person runs first}.
+    holder: the caller holds the work dir's lock already."""
     c = card(conn, album_id)
     out: dict = {}
     ids = [album_id]
     if c["status"] in IMPORTED:
-        out["undo"] = undo(conn, settings, album_id, who, plugins=opts.get("plugins"))
+        out["undo"] = undo(conn, settings, album_id, who, plugins=opts.get("plugins"), holder=holder, task_id=task_id)
         ids = out["undo"]["cards"]
     pl = place(settings, c)
     beets = make_beets(settings, str(settings.music_root or ""), opts.get("plugins"))
@@ -1115,3 +1118,57 @@ def reimport(conn, settings, album_id: str, who: str = "", **opts) -> dict:
         return out
     out["task"] = queue(conn, ids, who, **opts)
     return out
+
+
+# --- undo and reimport as tasks ------------------------------------------------------------------
+#
+# The web side mounts the share read-only, so the files move in the worker:
+# task kinds `undo` and `reimport`, arguments {"album": card id} (and
+# plugins and sets, as import-picks). Each holds the work dir's lock, as
+# import-picks does. A refused undo stops the task with the reason (nothing
+# moved). The result, `beet_remove` included, is the step's result and goes
+# into an event.
+
+CARD_KINDS = ("undo", "reimport")
+
+
+def _setup_card(run: tasks.Run, first: str) -> None:
+    try:
+        run.ctx["lock"] = lock(work_dir(run.settings), run.task["kind"], holder=_holder(run))
+    except Locked as e:
+        raise tasks.Stopped(str(e)) from None
+
+
+def step_undo(run: tasks.Run) -> dict:
+    aid = str(run.args["album"])
+    try:
+        out = undo(run.conn, run.settings, aid, run.task["who"], plugins=run.args.get("plugins"),
+                   holder=_holder(run), task_id=run.id)  # fmt: skip
+    except (UndoRefused, KeyError, ValueError, Stop) as e:
+        raise tasks.Stopped(f"undo refused: {e}") from None
+    return {k: v for k, v in out.items() if k != "moves"}
+
+
+def step_reimport(run: tasks.Run) -> dict:
+    aid = str(run.args["album"])
+    opts = {k: run.args[k] for k in ("plugins", "sets") if k in run.args}
+    try:
+        out = reimport(run.conn, run.settings, aid, run.task["who"], holder=_holder(run), task_id=run.id, **opts)
+    except (UndoRefused, KeyError, ValueError, Stop) as e:
+        raise tasks.Stopped(f"reimport refused: {e}") from None
+    if "undo" in out:
+        out["undo"] = {k: v for k, v in out["undo"].items() if k != "moves"}
+    tasks.event(run.conn, "reimport", run.task["who"], run.id, album=aid, waiting_for=out.get("waiting_for"),
+                import_task=out.get("task"))  # fmt: skip
+    return out
+
+
+tasks.kind("undo", [("undo", step_undo)], setup=_setup_card, teardown=teardown)
+tasks.kind("reimport", [("reimport", step_reimport)], setup=_setup_card, teardown=teardown)
+
+
+def queue_card(conn, kind_name: str, album: str, who: str = "", **opts) -> int:
+    """An undo or reimport task for one card."""
+    if kind_name not in CARD_KINDS:
+        raise ValueError(f"not a card task: {kind_name}")
+    return tasks.enqueue(conn, kind_name, {"album": album, **opts}, who=who)
