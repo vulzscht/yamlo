@@ -48,6 +48,9 @@ class Settings:
     scratch_dir: Path = Path(tempfile.gettempdir())
     # parallel decodes and hashes
     workers: int = 4
+    # folders at the collection's root that are not artists (shell patterns;
+    # names starting with "." or "@" and yamlo's own folders always are)
+    root_skip: tuple[str, ...] = ()
     # sent to MusicBrainz, Discogs and the rest; they ask for a contact
     user_agent: str = f"yamlo/{__version__} ( https://github.com/vulzscht/yamlo )"
 
@@ -95,4 +98,5 @@ def load() -> Settings:
         scratch_dir=_path("YAMLO_SCRATCH_DIR") or Path(tempfile.gettempdir()),
         workers=int(os.environ.get("YAMLO_WORKERS", "4")),
         user_agent=os.environ.get("YAMLO_USER_AGENT", "").strip() or Settings.user_agent,
+        root_skip=tuple(p.strip() for p in os.environ.get("YAMLO_ROOT_SKIP", "").split(",") if p.strip()),
     )
