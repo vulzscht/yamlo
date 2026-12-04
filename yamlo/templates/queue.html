@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo queue</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+    td, th { text-align: left; padding: 4px 8px 4px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: normal; }
+    td.n { text-align: right; }
+    pre { background: var(--btn); padding: 8px; overflow-x: auto; font-size: 12px; max-height: 320px; white-space: pre-wrap; word-break: break-all; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin: 16px 0; }
+    .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+    .card .actions { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
+    #msg { min-height: 1.5em; }
+    a { color: inherit; }
+    .wrap { overflow-x: auto; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Queue</h1>
+  <div class="muted"><a href="/">yamlo</a> · {{ q.total }} artists{% for k, v in q.counts.items() %} · {{ k }} {{ v }}{% endfor %}</div>
+
+  <div class="bar">
+    {% if q.space.ok %}
+      <span class="{{ 'bad' if q.space.above_floor < 0 else '' }}">Free {{ "%.2f"|format(q.space.free / 1e12) }} TB, {{ "%.2f"|format(q.space.above_floor / 1e12) }} TB above the {{ "%.1f"|format(q.space.floor / 1e12) }} TB floor</span>
+    {% else %}
+      <span class="muted">no music root mounted</span>
+    {% endif %}
+    <span>Loop: <b>{{ q.loop }}</b> <button data-act="loop" data-on="{{ 'false' if q.loop == 'on' else 'true' }}">{{ 'turn off' if q.loop == 'on' else 'turn on' }}</button></span>
+    <button data-act="scan">scan the root for new folders</button>
+    {% if s.workers %}{% set w = s.workers[0] %}<span class="{{ 'bad' if w.age_seconds is none or w.age_seconds > 120 else 'muted' }}">worker seen {{ w.age_seconds }} s ago</span>{% else %}<span class="bad">no worker</span>{% endif %}
+  </div>
+  <div id="msg" class="muted"></div>
+
+  <h2>Running</h2>
+  {% for t in q.running %}
+    <div class="card">
+      <b>{{ t.args.artist }}</b>{% if t.args.plan %} <span class="muted">(plan)</span>{% endif %} · task {{ t.id }} · step <b>{{ t.step }}</b> · since {{ t.created }}{% if t.who %} · by {{ t.who }}{% endif %}
+      {% if t.stop_requested %}<span class="bad"> · stops after this step</span>{% endif %}
+      <div class="actions"><button data-act="stop" data-task="{{ t.id }}" {{ 'disabled' if t.stop_requested }}>stop after this step</button></div>
+      <pre>{{ t.log }}</pre>
+    </div>
+  {% else %}
+    <p class="muted">Nothing runs.{% if q.open_tasks %} Queued: {% for t in q.open_tasks %}{{ t.kind }} {{ t.args.artist or '' }}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+  {% endfor %}
+
+  <h2>Stopped ({{ q.stopped|length }})</h2>
+  {% for a in q.stopped %}
+    <div class="card">
+      <b>{{ a.name }}</b> · <span class="bad">{{ a.status }}</span>{% if a.audio_files %} · {{ a.audio_files }} files{% endif %}{% if a.size_bytes %} · {{ "%.1f"|format(a.size_bytes / 1e9) }} GB{% endif %}
+      {% if a.task and a.task.state == 'queued' %}<span class="muted"> · resumed, queued</span>{% endif %}
+      <div>{{ a.note }}</div>
+      {% if a.decode_stops %}
+        <div class="wrap"><table>
+          <tr><th>file that stops the decode</th><th>codec</th><th>error</th></tr>
+          {% for d in a.decode_stops %}<tr><td>{{ d.path }}</td><td>{{ d.codec }}</td><td class="muted">{{ d.error }}</td></tr>{% endfor %}
+        </table></div>
+      {% endif %}
+      <div class="actions">
+        {% if a.task and a.task.state in ('stopped', 'failed') %}
+          <button data-act="resume" data-task="{{ a.task.id }}">resume at {{ a.task.step }}</button>
+          {% if a.status == 'stopped:decode' %}<button data-act="resume" data-task="{{ a.task.id }}" data-accept="1">accept these files, go on after decode</button>{% endif %}
+        {% elif not a.task or a.task.state not in ('queued', 'running') %}
+          <button data-act="run" data-artist="{{ a.name }}" data-plan="1">plan</button>
+          <button data-act="run" data-artist="{{ a.name }}">run again from the start</button>
+          {% if a.status == 'stopped:decode' %}<button data-act="run" data-artist="{{ a.name }}" data-accept="1">run, accepting the decode list</button>{% endif %}
+        {% endif %}
+      </div>
+    </div>
+  {% else %}
+    <p class="muted">None.</p>
+  {% endfor %}
+
+  <h2>Queued ({{ q.queued|length + q.queued_more }})</h2>
+  {% if q.queued %}
+  <div class="wrap"><table>
+    <tr><th>artist</th><th class="n">files</th><th class="n">GB</th><th></th></tr>
+    {% for a in q.queued %}
+      <tr><td>{{ a.name }}</td><td class="n">{{ a.audio_files if a.audio_files is not none else '' }}</td>
+        <td class="n">{{ "%.1f"|format(a.size_bytes / 1e9) if a.size_bytes is not none else '' }}</td>
+        <td><button data-act="run" data-artist="{{ a.name }}" data-plan="1">plan</button> <button data-act="run" data-artist="{{ a.name }}">run</button></td></tr>
+    {% endfor %}
+  </table></div>
+  {% if q.queued_more %}<p class="muted">and {{ q.queued_more }} more</p>{% endif %}
+  {% else %}<p class="muted">None.</p>{% endif %}
+
+  <h2>Plans</h2>
+  {% if q.plans %}
+  <div class="wrap"><table>
+    <tr><th>task</th><th>artist</th><th>state</th><th>result</th></tr>
+    {% for p in q.plans %}
+      <tr><td><a href="/api/v1/tasks/{{ p.id }}">{{ p.id }}</a></td><td>{{ p.args.artist }}</td><td>{{ p.state }}</td>
+        <td>{% if p.result %}{{ p.result.status }}{% for s in p.result.stops %}<div class="muted">{{ s }}</div>{% endfor %}{% else %}{{ p.note }}{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">None yet.</p>{% endif %}
+
+  <h2>Done lately</h2>
+  <div class="wrap"><table>
+    <tr><th>artist</th><th>status</th><th>note</th><th>when</th></tr>
+    {% for a in q.recent %}
+      <tr><td>{{ a.name }}</td><td class="{{ 'ok' if a.status == 'imported' else '' }}">{{ a.status }}</td><td class="muted">{{ a.note }}</td><td class="muted">{{ a.updated }}</td></tr>
+    {% endfor %}
+  </table></div>
+
+  <p class="muted">{{ s.time }} UTC{% if who %} · {{ who }}{% endif %} · <a href="/api/v1/queue">as JSON</a> · <a href="/api/v1/docs">API</a></p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  async function call(method, url, body) {
+    const r = await fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.status);
+    return j;
+  }
+  document.querySelectorAll("button[data-act]").forEach((b) => b.addEventListener("click", async () => {
+    const d = b.dataset;
+    b.disabled = true;
+    try {
+      if (d.act === "run") {
+        if (!d.plan && !confirm(`Run ${d.artist}? This changes files on the share.`)) { b.disabled = false; return; }
+        await call("POST", `/api/v1/artists/${encodeURIComponent(d.artist)}/run`, { plan: !!d.plan, accept_decode: !!d.accept });
+      } else if (d.act === "resume") {
+        await call("POST", `/api/v1/tasks/${d.task}/resume`, { accept_decode: !!d.accept });
+      } else if (d.act === "stop") {
+        await call("POST", `/api/v1/tasks/${d.task}/stop`);
+      } else if (d.act === "loop") {
+        await call("PUT", "/api/v1/loop", { on: d.on === "true" });
+      } else if (d.act === "scan") {
+        await call("POST", "/api/v1/scan");
+      }
+      location.reload();
+    } catch (e) {
+      msg.textContent = String(e.message || e);
+      msg.className = "bad";
+      b.disabled = false;
+    }
+  }));
+  // a running task: the page follows it
+  {% if q.running %}setTimeout(() => location.reload(), 15000);{% endif %}
+</script>
+</body>
+</html>
