@@ -47,6 +47,7 @@ worker` as the second container of the same pod.
 | `YAMLO_SCRATCH_DIR`, `YAMLO_WORKERS` | scratch space for splits; parallel decodes | the temp dir, `4` |
 | `YAMLO_HOST`, `YAMLO_PORT` | where the web side listens; a Kubernetes service link (`YAMLO_PORT=tcp://...`, from a Service named `yamlo`) is ignored | `0.0.0.0`, `8080` |
 | `YAMLO_WORKER_STALE_SECONDS` | a worker silent this long is taken for dead; its task resumes elsewhere | `120` |
+| `YAMLO_DISCOGS_TOKEN` | a Discogs personal access token for identification; sent to `api.discogs.com` only. Without it Discogs is not asked | unset |
 
 `/api/v1/status` has the page's data as JSON; `/api/v1/openapi.json` is
 the API's description. `/healthz` answers without touching any database.

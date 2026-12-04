@@ -3,7 +3,7 @@ built in: paths, addresses and limits come from the deployment."""
 
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
@@ -53,6 +53,9 @@ class Settings:
     root_skip: tuple[str, ...] = ()
     # sent to MusicBrainz, Discogs and the rest; they ask for a contact
     user_agent: str = f"yamlo/{__version__} ( https://github.com/vulzscht/yamlo )"
+    # a Discogs personal access token; without one Discogs is not asked
+    # (it answers 401). Sent to api.discogs.com only, never shown
+    discogs_token: str = field(default="", repr=False)
 
     @property
     def app_db(self) -> Path:
@@ -98,5 +101,6 @@ def load() -> Settings:
         scratch_dir=_path("YAMLO_SCRATCH_DIR") or Path(tempfile.gettempdir()),
         workers=int(os.environ.get("YAMLO_WORKERS", "4")),
         user_agent=os.environ.get("YAMLO_USER_AGENT", "").strip() or Settings.user_agent,
+        discogs_token=os.environ.get("YAMLO_DISCOGS_TOKEN", "").strip(),
         root_skip=tuple(p.strip() for p in os.environ.get("YAMLO_ROOT_SKIP", "").split(",") if p.strip()),
     )

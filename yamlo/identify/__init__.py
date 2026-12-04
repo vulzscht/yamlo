@@ -12,4 +12,8 @@ disc faces. A candidate whose catalogue number or barcode is on the scans
 settles a tie; with no candidates, a barcode search, then a
 catalogue-number search kept only when a release carries exactly that
 number and the folder's track count.
+
+Artist first, for the review cards (`artist_first`, run as the `identify`
+task in `task`): the artist, its discography, the album in it, then the
+edition by evidence; the verdict and the candidates go on the card.
 """

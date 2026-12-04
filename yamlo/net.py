@@ -4,24 +4,39 @@ so that a flaky proxy costs time, not a failed step.
 
 Errors name the HTTP status or the exception type, never the request: a
 request may carry a token.
+
+With a `cache_dir`, every answer (a 404 too) is kept on disk under the sha1
+of its URL with the query, so a second run asks nothing it asked before.
+Headers are never part of the key or the file: the Discogs token stays out
+of the cache. The cache does not expire; remove files to ask again.
 """
 
+import hashlib
+import json
+import os
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
 
 MUSICBRAINZ = "https://musicbrainz.org/ws/2"
 DISCOGS = "https://api.discogs.com"
+DISCOGS_HOST = "api.discogs.com"
 # MusicBrainz allows about one request a second, Discogs 60 a minute
-DEFAULT_INTERVALS = {"musicbrainz.org": 1.1, "api.discogs.com": 1.05}
+DEFAULT_INTERVALS = {"musicbrainz.org": 1.1, DISCOGS_HOST: 1.05}
 
 
 class NetError(Exception):
     """No answer after every attempt. The message names only the status or
-    the exception type."""
+    the exception type; `status` is the HTTP status when there was one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -32,6 +47,10 @@ class Client:
     backoff: float = 5.0
     timeout: float = 60.0
     sleep: object = time.sleep  # replaceable in tests
+    # answers kept on disk by URL (None: no cache)
+    cache_dir: str | Path | None = None
+    # sent as "Authorization: Discogs token=..." to api.discogs.com only
+    discogs_token: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         self.session = requests.Session()
@@ -39,6 +58,27 @@ class Client:
         self._last: dict[str, float] = {}
         self._lock = threading.Lock()
         self.requests = 0
+        self.cached = 0
+
+    def cache_path(self, url: str, params: dict | None = None) -> Path | None:
+        """Where the answer to this URL and query is kept (None without a cache)."""
+        if self.cache_dir is None:
+            return None
+        full = requests.Request("GET", url, params=params).prepare().url or url
+        h = hashlib.sha1(full.encode()).hexdigest()
+        return Path(self.cache_dir) / h[:2] / f"{h}.json"
+
+    def _store(self, path: Path, data) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False)
+            os.replace(tmp, path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
     def _wait_turn(self, host: str) -> None:
         interval = self.intervals.get(host, 0.0)
@@ -51,9 +91,22 @@ class Client:
 
     def get_json(self, url: str, params: dict | None = None, headers: dict | None = None) -> dict:
         """The JSON body; {} for a 404 (nothing there). Raises NetError when
-        every attempt failed: a connection error, a timeout, 429 or 5xx."""
+        every attempt failed: a connection error, a timeout, 429 or 5xx; at
+        once for any other 4xx (a 401 from Discogs without a valid token)."""
         host = urlsplit(url).hostname or ""
-        last = "no attempt"
+        cached = self.cache_path(url, params)
+        if cached is not None and cached.exists():
+            try:
+                with open(cached, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                data = None  # a damaged file is asked again
+            if data is not None:
+                self.cached += 1
+                return {} if isinstance(data, dict) and data.get("_status") == 404 else data
+        if host == DISCOGS_HOST and self.discogs_token and not (headers or {}).get("Authorization"):
+            headers = {**(headers or {}), "Authorization": f"Discogs token={self.discogs_token}"}
+        last, status = "no attempt", None
         for attempt in range(self.attempts):
             self._wait_turn(host)
             self.requests += 1
@@ -62,16 +115,17 @@ class Client:
             except requests.RequestException as e:
                 last = type(e).__name__
             else:
-                if r.status_code == 200:
-                    return r.json()
-                if r.status_code == 404:
-                    return {}
-                last = f"HTTP {r.status_code}"
+                if r.status_code in (200, 404):
+                    data = r.json() if r.status_code == 200 else {}
+                    if cached is not None:
+                        self._store(cached, data if r.status_code == 200 else {"_status": 404})
+                    return data
+                last, status = f"HTTP {r.status_code}", r.status_code
                 if r.status_code != 429 and r.status_code < 500:
-                    raise NetError(f"{host}: {last}")
+                    raise NetError(f"{host}: {last}", status)
             if attempt + 1 < self.attempts:
                 self.sleep(self.backoff * (attempt + 1))
-        raise NetError(f"{host}: {last} after {self.attempts} attempts")
+        raise NetError(f"{host}: {last} after {self.attempts} attempts", status)
 
 
 def musicbrainz(client: Client, path: str, **params) -> dict:
