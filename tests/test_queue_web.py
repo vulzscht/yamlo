@@ -109,3 +109,11 @@ def test_artist_and_task_routes(tmp_path):
     spec = client.get("/api/v1/openapi.json").json()
     for path in ("/api/v1/queue", "/api/v1/artists/{name}/run", "/api/v1/tasks/{task_id}/resume", "/api/v1/loop"):
         assert path in spec["paths"], path
+
+
+def test_the_log_tail_is_plain_text(tmp_path):
+    s, conn, client = setup(tmp_path)
+    tid = artist_task.queue(conn, "Small")
+    (tmp_path / "work" / "Small").mkdir(parents=True)
+    (tmp_path / "work" / "Small" / "run-1.log").write_text("Match (\x1b[1;32m99.5%\x1b[39;49;00m):\n")
+    assert client.get(f"/api/v1/tasks/{tid}").json()["log"] == "Match (99.5%):\n"
