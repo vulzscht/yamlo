@@ -89,21 +89,12 @@ class Client:
         if delay > 0:
             self.sleep(delay)
 
-    def get_json(self, url: str, params: dict | None = None, headers: dict | None = None) -> dict:
-        """The JSON body; {} for a 404 (nothing there). Raises NetError when
-        every attempt failed: a connection error, a timeout, 429 or 5xx; at
-        once for any other 4xx (a 401 from Discogs without a valid token)."""
+    def _fetch(self, url: str, params: dict | None = None, headers: dict | None = None):
+        """The response of a 200; None for a 404 (nothing there). Raises
+        NetError when every attempt failed: a connection error, a timeout,
+        429 or 5xx; at once for any other 4xx (a 401 from Discogs without a
+        valid token). Not cached."""
         host = urlsplit(url).hostname or ""
-        cached = self.cache_path(url, params)
-        if cached is not None and cached.exists():
-            try:
-                with open(cached, encoding="utf-8") as fh:
-                    data = json.load(fh)
-            except (OSError, ValueError):
-                data = None  # a damaged file is asked again
-            if data is not None:
-                self.cached += 1
-                return {} if isinstance(data, dict) and data.get("_status") == 404 else data
         if host == DISCOGS_HOST and self.discogs_token and not (headers or {}).get("Authorization"):
             headers = {**(headers or {}), "Authorization": f"Discogs token={self.discogs_token}"}
         last, status = "no attempt", None
@@ -115,17 +106,41 @@ class Client:
             except requests.RequestException as e:
                 last = type(e).__name__
             else:
-                if r.status_code in (200, 404):
-                    data = r.json() if r.status_code == 200 else {}
-                    if cached is not None:
-                        self._store(cached, data if r.status_code == 200 else {"_status": 404})
-                    return data
+                if r.status_code == 200:
+                    return r
+                if r.status_code == 404:
+                    return None
                 last, status = f"HTTP {r.status_code}", r.status_code
                 if r.status_code != 429 and r.status_code < 500:
                     raise NetError(f"{host}: {last}", status)
             if attempt + 1 < self.attempts:
                 self.sleep(self.backoff * (attempt + 1))
         raise NetError(f"{host}: {last} after {self.attempts} attempts", status)
+
+    def get_json(self, url: str, params: dict | None = None, headers: dict | None = None) -> dict:
+        """The JSON body; {} for a 404 (nothing there), from the cache when
+        there is one. Raises NetError as `_fetch`."""
+        cached = self.cache_path(url, params)
+        if cached is not None and cached.exists():
+            try:
+                with open(cached, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                data = None  # a damaged file is asked again
+            if data is not None:
+                self.cached += 1
+                return {} if isinstance(data, dict) and data.get("_status") == 404 else data
+        r = self._fetch(url, params, headers)
+        data = {} if r is None else r.json()
+        if cached is not None:
+            self._store(cached, data if r is not None else {"_status": 404})
+        return data
+
+    def get_text(self, url: str, params: dict | None = None, headers: dict | None = None) -> str:
+        """The body as text (an HTML page); "" for a 404; never cached. Raises
+        NetError as `_fetch`."""
+        r = self._fetch(url, params, headers)
+        return "" if r is None else r.text
 
 
 def musicbrainz(client: Client, path: str, **params) -> dict:

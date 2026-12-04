@@ -10,6 +10,7 @@ from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
     db,
+    picks,  # noqa: F401  (registers the import-picks kind)
     tasks,
 )
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)

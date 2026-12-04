@@ -153,23 +153,7 @@ class Pipeline:
     @property
     def beets(self):
         if self._beets is None:
-            from .beets import Beets
-
-            # yamlo's own config dir, with beets' database named apart; or
-            # one directory holding both
-            own = self.s.beets_config_dir
-            need = ("beets_config_dir", "beets_library", "library_dir") if own else ("beets_dir", "library_dir")
-            missing = [n for n in need if not getattr(self.s, n)]
-            if missing:
-                raise Stop(f"settings missing for the import: {', '.join(missing)}")
-            self._beets = Beets(
-                str(own or self.s.beets_dir),
-                str(self.s.library_dir),
-                music_root=self.share,
-                torrents_dir=str(self.s.torrents_dir or ""),
-                plugins=self.opts.plugins,
-                library_db=str(self.s.beets_library) if own else "",
-            )
+            self._beets = make_beets(self.s, self.share, self.opts.plugins)
         return self._beets
 
     def logs(self) -> dict[str, str]:
@@ -524,6 +508,32 @@ class Pipeline:
         self.status(status=f"stopped:{step}", note=str(e)[:300])
         self.log.close()
         return f"stopped:{step}"
+
+
+def make_beets(settings, music_root: str, plugins: list[str] | None = None):
+    """beets as the settings describe it: yamlo's own config dir, with beets'
+    database named apart (beets_config_dir + beets_library); or one directory
+    holding both (beets_dir). A setting missing is a `Stop`."""
+    from .beets import Beets
+
+    own = settings.beets_config_dir
+    need = ("beets_config_dir", "beets_library", "library_dir") if own else ("beets_dir", "library_dir")
+    missing = [n for n in need if not getattr(settings, n)]
+    if missing:
+        raise Stop(f"settings missing for the import: {', '.join(missing)}")
+    return Beets(
+        str(own or settings.beets_dir),
+        str(settings.library_dir),
+        music_root=music_root,
+        torrents_dir=str(settings.torrents_dir or ""),
+        plugins=plugins,
+        library_db=str(settings.beets_library) if own else "",
+    )
+
+
+def work_dir(settings) -> str:
+    """Where the library work keeps its state: the work dir, or <music root>/_yamlo."""
+    return str(settings.work_dir) if settings.work_dir else os.path.join(str(settings.music_root), "_yamlo")
 
 
 class Locked(Exception):  # noqa: N818
