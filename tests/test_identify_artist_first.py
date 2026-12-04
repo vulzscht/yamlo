@@ -442,3 +442,13 @@ def test_the_token_setting(monkeypatch):
     s = load()
     assert s.discogs_token == "SECRETVALUE" and "SECRETVALUE" not in repr(s)
     assert id_task.client_for(s).discogs_token == "SECRETVALUE"
+
+
+def test_the_cache_goes_where_the_settings_say(tmp_path):
+    from yamlo.identify.task import client_for
+    from yamlo.settings import Settings
+
+    base = dict(data_dir=tmp_path / "data", beets_library=None, music_root=None, host="h", port=0,
+                worker_stale_seconds=1, worker_poll_seconds=1)  # fmt: skip
+    assert client_for(Settings(**base)).cache_dir == str(tmp_path / "data" / "http-cache")
+    assert client_for(Settings(**base, http_cache_dir=tmp_path / "big")).cache_dir == str(tmp_path / "big")
