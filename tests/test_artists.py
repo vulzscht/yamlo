@@ -72,7 +72,7 @@ def test_import_again_leaves_what_yamlo_ran(tmp_path):
 
 def test_scan_adds_new_root_folders(tmp_path):
     music = tmp_path / "music"
-    for d in ("Known", "New Band", "_wave", ".Trash", "@eaDir", "sort-me", "work", "library"):
+    for d in ("Known", "New Band", "Hollow", "_wave", ".Trash", "@eaDir", "sort-me", "work", "library"):
         (music / d).mkdir(parents=True)
     (music / "New Band" / "2001 - A").mkdir()
     (music / "New Band" / "2001 - A" / "01.flac").write_bytes(b"x" * 10)
@@ -84,10 +84,16 @@ def test_scan_adds_new_root_folders(tmp_path):
     tid = tasks.enqueue(w.conn, "scan", who="alice")
     assert w.run_once() == "done"
     res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()[0])
-    assert res == {"new": ["New Band"]}
+    assert res == {"new": ["New Band"], "empty": ["Hollow"]}
     row = w.conn.execute("SELECT * FROM artists WHERE name = 'New Band'").fetchone()
     assert (row["status"], row["audio_files"], row["size_bytes"], row["source"]) == ("queued", 1, 15, "scan")
-    # a second scan finds nothing new
+    assert w.conn.execute("SELECT status FROM artists WHERE name = 'Hollow'").fetchone()[0] == "empty"
+    # the band's audio goes away (a person moved it); the next scan says so
+    (music / "New Band" / "2001 - A" / "01.flac").unlink()
     tasks.enqueue(w.conn, "scan")
     w.run_once()
-    assert w.conn.execute("SELECT COUNT(*) FROM artists").fetchone()[0] == 2
+    assert w.conn.execute("SELECT status FROM artists WHERE name = 'New Band'").fetchone()[0] == "empty"
+    assert w.conn.execute("SELECT COUNT(*) FROM artists").fetchone()[0] == 3
+    # the loop never takes an empty folder
+    tasks.set_setting(w.conn, "loop", "on")
+    assert w.next_artist() is None
