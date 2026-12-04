@@ -1,16 +1,26 @@
-"""The web side: one status page and its JSON twin. Read-only in phase 0.
+"""The web side: the status page, the Queue page, and their JSON twins.
 
 The OpenAPI document is served at /api/v1/openapi.json; every page's data
-has an API route, so an agent can read what a person sees."""
+and every action has an API route, so an agent can do what a person does
+(deletes excepted, which come with their own page).
+
+Who: the name Authentik's forward auth passes (X-authentik-username) goes
+into each task and event. A request that changes something must come from
+the page itself (its Origin is this host) or be JSON (a browser cannot send
+JSON to another site without that site agreeing), so another site's form
+cannot act for a signed-in person."""
 
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
-from . import __version__, db, library, tasks
+from . import __version__, artist_task, db, library, queue, tasks
+from . import artists as _artists  # noqa: F401  (registers the scan kind)
 from .settings import Settings
 from .settings import load as load_settings
 
@@ -27,6 +37,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
     db.open_db(settings.app_db).close()  # migrate once, at start
+
+    @app.middleware("http")
+    async def same_origin(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            host = request.headers.get("host", "")
+            json_body = request.headers.get("content-type", "").split(";")[0].strip() == "application/json"
+            if (origin and urlsplit(origin).netloc != host) or (not origin and not json_body):
+                return JSONResponse({"detail": "refused: not from this page"}, status_code=403)
+        return await call_next(request)
+
+    def conn():
+        # a connection per request: routes run in a thread pool, and an
+        # sqlite3 connection belongs to the thread that opened it
+        return db.connect(settings.app_db)
 
     def status() -> dict:
         lib = library.stats(settings.beets_library)
@@ -63,7 +88,145 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def index(request: Request):
         return TEMPLATES.TemplateResponse(request, "index.html", {"s": status()})
 
+    # ---- the artist queue
+
+    @app.get("/queue", response_class=HTMLResponse, include_in_schema=False)
+    def queue_page(request: Request):
+        c = conn()
+        try:
+            q = queue.data(c, settings)
+        finally:
+            c.close()
+        return TEMPLATES.TemplateResponse(request, "queue.html", {"q": q, "s": status(), "who": who(request)})
+
+    @app.get("/api/v1/queue")
+    def api_queue() -> dict:
+        c = conn()
+        try:
+            return queue.data(c, settings)
+        finally:
+            c.close()
+
+    @app.get("/api/v1/artists")
+    def api_artists(status: str | None = None, limit: int = 500) -> list[dict]:
+        c = conn()
+        try:
+            sql, params = "SELECT * FROM artists", []
+            if status:
+                sql += " WHERE status = ? OR status LIKE ?"
+                params = [status, f"{status}:%"]
+            rows = c.execute(sql + " ORDER BY name LIMIT ?", (*params, limit))
+            return [queue._artist(r) for r in rows]
+        finally:
+            c.close()
+
+    @app.get("/api/v1/artists/{name}")
+    def api_artist(name: str) -> dict:
+        c = conn()
+        try:
+            r = c.execute("SELECT * FROM artists WHERE name = ?", (name,)).fetchone()
+            if r is None:
+                raise HTTPException(404, "no such artist")
+            a = queue._artist(r)
+            a["tasks"] = [queue._task(t) for t in c.execute(
+                "SELECT * FROM tasks WHERE json_extract(args, '$.artist') = ? ORDER BY id DESC", (name,))]  # fmt: skip
+            a["decode_stops"] = queue.decode_stops(settings, name)
+            return a
+        finally:
+            c.close()
+
+    @app.post("/api/v1/artists/{name}/run")
+    def api_run(name: str, body: RunBody, request: Request) -> dict:
+        c = conn()
+        try:
+            if c.execute("SELECT 1 FROM artists WHERE name = ?", (name,)).fetchone() is None:
+                raise HTTPException(404, "no such artist: scan the root first")
+            opts = {k: True for k in ("plan", "accept_decode", "as_is") if getattr(body, k)}
+            try:
+                return {"task": artist_task.queue(c, name, who=who(request), **opts)}
+            except ValueError as e:
+                raise HTTPException(409, str(e)) from None
+        finally:
+            c.close()
+
+    @app.get("/api/v1/tasks/{task_id}")
+    def api_task(task_id: int) -> dict:
+        c = conn()
+        try:
+            t = artist_task.summary(c, task_id)
+            if not t:
+                raise HTTPException(404, "no such task")
+            if t["kind"] == "artist":
+                t["log"] = queue.log_tail(settings, t["args"].get("artist", ""), bool(t["args"].get("plan")))
+            return t
+        finally:
+            c.close()
+
+    @app.post("/api/v1/tasks/{task_id}/resume")
+    def api_resume(task_id: int, body: ResumeBody, request: Request) -> dict:
+        c = conn()
+        try:
+            t = tasks.get(c, task_id)
+            if t is None:
+                raise HTTPException(404, "no such task")
+            args = {k: True for k in ("accept_decode", "as_is") if getattr(body, k)}
+            # a person who accepts the decode list goes on after decode
+            skip = "decode" if body.accept_decode and t["step"] == "decode" else None
+            if not tasks.resume(c, task_id, who=who(request), args=args, skip=skip):
+                raise HTTPException(409, f"task {task_id} is {t['state']}: only a stopped or failed task resumes")
+            return {"task": task_id, "skipped": skip}
+        finally:
+            c.close()
+
+    @app.post("/api/v1/tasks/{task_id}/stop")
+    def api_stop(task_id: int, request: Request) -> dict:
+        c = conn()
+        try:
+            if not tasks.request_stop(c, task_id, who=who(request)):
+                raise HTTPException(409, "only a queued or running task stops")
+            return {"task": task_id}
+        finally:
+            c.close()
+
+    @app.put("/api/v1/loop")
+    def api_loop(body: LoopBody, request: Request) -> dict:
+        c = conn()
+        try:
+            tasks.set_setting(c, "loop", "on" if body.on else "off", who=who(request))
+            return {"loop": "on" if body.on else "off"}
+        finally:
+            c.close()
+
+    @app.post("/api/v1/scan")
+    def api_scan(request: Request) -> dict:
+        c = conn()
+        try:
+            if c.execute("SELECT 1 FROM tasks WHERE kind = 'scan' AND state IN ('queued', 'running')").fetchone():
+                raise HTTPException(409, "a scan is queued already")
+            return {"task": tasks.enqueue(c, "scan", who=who(request))}
+        finally:
+            c.close()
+
     return app
+
+
+class RunBody(BaseModel):
+    plan: bool = False
+    accept_decode: bool = False
+    as_is: bool = False
+
+
+class ResumeBody(BaseModel):
+    accept_decode: bool = False
+    as_is: bool = False
+
+
+class LoopBody(BaseModel):
+    on: bool
+
+
+def who(request: Request) -> str:
+    return request.headers.get("x-authentik-username", "")
 
 
 def _age(ts: str) -> int | None:
