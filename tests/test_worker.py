@@ -177,3 +177,24 @@ def test_setup_and_teardown_see_the_outcome(settings):
     tasks.enqueue(w.conn, "hooks")
     assert w.run_once() == "done"
     assert seen == [("setup", "a"), ("done", "b", 1)]
+
+
+def test_a_long_step_interrupted_by_shutdown_runs_again(settings):
+    calls = []
+
+    def long(run):
+        calls.append(len(calls))
+        if run.stopping():
+            raise tasks.Interrupted()
+        return {"n": len(calls)}
+
+    tasks.kind("long-step", [("only", long)])
+    w = Worker(settings, name="w")
+    tid = tasks.enqueue(w.conn, "long-step")
+    w.stop.set()  # the pod is being stopped while the step runs
+    w.heartbeat()
+    assert w.run_task(w.claim()) == "interrupted"
+    assert tasks.get(w.conn, tid)["state"] == "running" and tasks.done_steps(w.conn, tid) == set()
+    w2 = Worker(settings, name="w")  # the same pod name, restarted
+    assert w2.run_once() == "done"
+    assert tasks.done_steps(w2.conn, tid) == {"only"}

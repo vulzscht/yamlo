@@ -15,7 +15,8 @@ Outcomes:
 - failed      a step raised anything else; the error names its type only
               (a message can quote a value that must not be shown);
 - interrupted the worker is shutting down: the task stays `running` and
-              the next worker takes it over at its next step.
+              the next worker takes it over at its next step (or at the same
+              step, when a long step raised `Interrupted`).
 """
 
 import json
@@ -30,6 +31,12 @@ class Stopped(Exception):  # noqa: N818 -- an outcome, not an error
     """The task stops here for a person to look; the message says why."""
 
 
+class Interrupted(Exception):  # noqa: N818 -- an outcome, not an error
+    """A long step ends early because the worker is shutting down: the step
+    is not recorded as done, and the next worker runs it again (a step that
+    keeps its own progress goes on where it was)."""
+
+
 @dataclass
 class Run:
     conn: sqlite3.Connection
@@ -37,6 +44,9 @@ class Run:
     args: dict
     settings: object = None
     ctx: dict = field(default_factory=dict)
+    # true once the worker is shutting down: a long step checks it between
+    # its own units of work and raises Interrupted
+    stopping: Callable[[], bool] = lambda: False
 
     @property
     def id(self) -> int:

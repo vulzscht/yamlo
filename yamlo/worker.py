@@ -84,7 +84,7 @@ class Worker:
         if k is None:
             self._finish(task["id"], "failed", error=f"unknown task kind: {task['kind']}")
             return "failed"
-        run = tasks.Run(self.conn, task, json.loads(task["args"] or "{}"), self.settings)
+        run = tasks.Run(self.conn, task, json.loads(task["args"] or "{}"), self.settings, stopping=self.stop.is_set)
         done = tasks.done_steps(self.conn, task["id"])
         todo = [(n, fn) for n, fn in k.steps if n not in done]
         outcome, step, note = "done", "", ""
@@ -109,6 +109,9 @@ class Worker:
                     (task["id"], name, json.dumps(result, ensure_ascii=False), db.now()),
                 )
                 self.heartbeat()
+        except tasks.Interrupted:
+            outcome = "interrupted"
+            log.info("task %d: step %s interrupted, to be resumed", task["id"], step)
         except tasks.Stopped as e:
             outcome, note = "stopped", str(e)[:1000]
         except Exception as e:  # noqa: BLE001  (the step fails, the worker goes on)

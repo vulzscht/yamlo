@@ -238,6 +238,8 @@ def step(run: tasks.Run) -> dict:
         stop = conn.execute("SELECT stop_requested FROM tasks WHERE id = ?", (run.id,)).fetchone()
         if i + 1 < len(by_artist) and stop is not None and stop["stop_requested"]:
             raise tasks.Stopped(f"stop requested after {i + 1} of {len(by_artist)} artists; resume goes on")
+        if i + 1 < len(by_artist) and run.stopping():
+            raise tasks.Interrupted()  # the next worker goes on after this artist
     counts.update(web.stats)
     counts["requests"] = getattr(client, "requests", 0)
     counts["from the cache"] = getattr(client, "cached", 0)
