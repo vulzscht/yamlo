@@ -57,6 +57,20 @@ def _path(name: str) -> Path | None:
     return Path(v) if v else None
 
 
+def _port(name: str, default: int) -> int:
+    """A port number from the environment. Kubernetes sets <SERVICE>_PORT to
+    tcp://<address>:<port> in every pod of a namespace with that Service
+    (service links), so a Service named yamlo sets YAMLO_PORT: such a value
+    is not a setting, and the default holds."""
+    v = os.environ.get(name, "").strip()
+    if not v or v.startswith(("tcp://", "udp://", "sctp://")):
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        raise SystemExit(f"{name} must be a port number") from None
+
+
 def load() -> Settings:
     music = _path("YAMLO_MUSIC_ROOT")
     return Settings(
@@ -64,7 +78,7 @@ def load() -> Settings:
         beets_library=_path("YAMLO_BEETS_LIBRARY"),
         music_root=music,
         host=os.environ.get("YAMLO_HOST", "0.0.0.0"),
-        port=int(os.environ.get("YAMLO_PORT", "8080")),
+        port=_port("YAMLO_PORT", 8080),
         worker_stale_seconds=int(os.environ.get("YAMLO_WORKER_STALE_SECONDS", "120")),
         worker_poll_seconds=float(os.environ.get("YAMLO_WORKER_POLL_SECONDS", "5")),
         work_dir=_path("YAMLO_WORK_DIR") or (music / "_yamlo" if music else None),
