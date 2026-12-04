@@ -93,13 +93,27 @@ def _image(folder: Path, image_name: str, cue_file_line: str, codec: list[str], 
         [(n, s) for n, s, _ in tracks])  # fmt: skip
 
 
-def _tracks(folder: Path, ext: str, codec: list[str], tracks=TRACKS, tags: bool = True) -> list[Path]:
+def _tracks(
+    folder: Path, ext: str, codec: list[str], tracks=TRACKS, tags: bool = True, album: str | None = None
+) -> list[Path]:
     folder.mkdir(parents=True, exist_ok=True)
     out = []
     for n, (name, seconds, freq) in enumerate(tracks, 1):
         p = folder / f"{n:02d} {name}.{ext}"
-        meta = ["-metadata", f"title={name}", "-metadata", f"track={n}",
-                "-metadata", "artist=Fixture Artist", "-metadata", f"album={folder.name}"] if tags else []  # fmt: skip
+        meta = (
+            [
+                "-metadata",
+                f"title={name}",
+                "-metadata",
+                f"track={n}",
+                "-metadata",
+                "artist=Fixture Artist",
+                "-metadata",
+                f"album={album or folder.name}",
+            ]
+            if tags
+            else []
+        )
         tone(p, seconds, freq, meta + codec)
         out.append(p)
     return out
@@ -142,7 +156,7 @@ def _box(folder: Path) -> None:
         {"format": "CD", "tracks": [["Gamma (live)", 6.8], ["Delta (live)", 3.4]]},
     ]
     for name, tracks in discs.items():
-        _tracks(folder / name, "flac", FLAC, tracks)
+        _tracks(folder / name, "flac", FLAC, tracks, album=folder.name)
     (folder / "release.json").write_text(json.dumps({"title": "Box", "media": media}, indent=1))
 
 
@@ -165,7 +179,7 @@ def make(root: Path) -> Path:
     src = _tracks(seeding, "flac", FLAC, TRACKS[:1])[0]
     (a / "2008 - Linked").mkdir(parents=True, exist_ok=True)
     os.link(src, a / "2008 - Linked" / src.name)
-    _tracks(a / "2009 - Two Discs" / "CD1", "flac", FLAC, TRACKS[:2])
-    _tracks(a / "2009 - Two Discs" / "CD2", "flac", FLAC, TRACKS[2:])
+    _tracks(a / "2009 - Two Discs" / "CD1", "flac", FLAC, TRACKS[:2], album="2009 - Two Discs")
+    _tracks(a / "2009 - Two Discs" / "CD2", "flac", FLAC, TRACKS[2:], album="2009 - Two Discs")
     _box(a / "2010 - Box")
     return a
