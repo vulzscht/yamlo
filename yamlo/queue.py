@@ -6,11 +6,14 @@ import csv
 import glob
 import json
 import os
+import re
 from collections import Counter
 
 from . import tasks
 
 LOG_TAIL_BYTES = 6000
+# the tagger colours its output; the page shows plain text
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SHOW = 30
 
 
@@ -47,7 +50,8 @@ def log_tail(settings, artist: str, plan: bool = False) -> str:
         fh.seek(0, os.SEEK_END)
         fh.seek(max(0, fh.tell() - LOG_TAIL_BYTES))
         text = fh.read().decode("utf-8", "replace")
-    return text.split("\n", 1)[-1] if len(text) >= LOG_TAIL_BYTES else text
+    text = text.split("\n", 1)[-1] if len(text) >= LOG_TAIL_BYTES else text
+    return ANSI.sub("", text)
 
 
 def space(settings) -> dict:

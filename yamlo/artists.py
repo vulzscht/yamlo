@@ -10,7 +10,8 @@
 
 Statuses: queued, running:<step>, stopped:<step>, failed:<step>, imported
 (every album in the library), parked (some wait in the inbox for a person),
-freed (the originals were deleted after the check).
+freed (the originals were deleted after the check), empty (a folder with no
+audio in it: recorded, never run).
 """
 
 import csv
@@ -131,24 +132,38 @@ def measure(folder: str) -> tuple[int, int]:
     return n, size
 
 
-def scan(conn, settings, who: str = "") -> list[str]:
-    """New folders at the root into the queue; their names."""
+def scan(conn, settings, who: str = "") -> dict[str, list[str]]:
+    """New folders at the root into the queue: `queued` when they hold
+    audio, `empty` when not. A queued folder from an earlier scan that has
+    no audio any more becomes `empty` too, so the loop never runs it."""
     root = str(settings.music_root)
     have = {r["name"] for r in conn.execute("SELECT name FROM artists")}
-    new = []
+    out: dict[str, list[str]] = {"new": [], "empty": []}
     for name in sorted(os.listdir(root)):
         path = os.path.join(root, name)
         if name in have or skipped(name, settings) or not os.path.isdir(path) or os.path.islink(path):
             continue
         n, size = measure(path)
+        status = "queued" if n else "empty"
         conn.execute(
-            "INSERT INTO artists (name, status, audio_files, size_bytes, source, updated) VALUES (?, 'queued', ?, ?,"
+            "INSERT INTO artists (name, status, audio_files, size_bytes, source, updated) VALUES (?, ?, ?, ?,"
             " 'scan', ?)",
-            (name, n, size, db.now()),
+            (name, status, n, size, db.now()),
         )
-        new.append(name)
-    tasks.event(conn, "root scanned", who, new=new)
-    return new
+        out["new" if n else "empty"].append(name)
+    queued = [r["name"] for r in conn.execute(
+        "SELECT name FROM artists WHERE status = 'queued' AND source = 'scan' AND task_id IS NULL")]  # fmt: skip
+    for name in queued:
+        path = os.path.join(root, name)
+        n, size = measure(path) if os.path.isdir(path) else (0, 0)
+        if not n:
+            conn.execute(
+                "UPDATE artists SET status = 'empty', audio_files = 0, size_bytes = ?, updated = ? WHERE name = ?",
+                (size, db.now(), name),
+            )
+            out["empty"].append(name)
+    tasks.event(conn, "root scanned", who, **out)
+    return out
 
 
-tasks.kind("scan", [("scan", lambda run: {"new": scan(run.conn, run.settings, run.task["who"])})])
+tasks.kind("scan", [("scan", lambda run: scan(run.conn, run.settings, run.task["who"]))])
