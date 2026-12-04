@@ -284,3 +284,33 @@ def test_a_file_left_in_the_folder_is_a_problem(tmp_path):
     # beets moved nothing: not taken
     assert picks.after_import(pl, str(folder), 0, 2, 0, before)[0] == "not-taken"
     assert picks.after_import(pl, str(folder), 1, 2, 0, before)[0] == "failed"
+
+
+@needs_tools
+def test_undo_puts_the_cover_back_where_the_next_import_takes_it(tmp_path):
+    s = settings_for(tmp_path)
+    w = Worker(s, name="w")
+    music, inbox, work = tmp_path / "music", tmp_path / "inbox", tmp_path / "work"
+    src = music / "A" / "Album"
+    fixtures._tracks(src, "flac", fixtures.FLAC)
+    lf.manifest(list(lf.walk([str(src)])), str(work / "A" / "beets" / "manifest.tsv"))
+    lf.park([str(src)], str(music / "A"), str(music), str(inbox), str(work / "A" / "parked.tsv"))
+    folder = inbox / "A" / "Album"
+    aid = card(w.conn, folder, "manual", manual())
+    picks.queue(w.conn, who="alice", **OPTS)
+    assert w.run_once() == "done"
+    lib = tmp_path / "library" / "Tone Maker"
+    album = os.path.dirname(os.path.join(lib, audio_under(lib)[0]))
+    # the tagger's cover search left a cover.jpg in the album folder
+    open(os.path.join(album, "cover.jpg"), "wb").write(b"\xff\xd8\xff\xe0 the cover")
+    picks.undo(w.conn, s, aid, who="alice")
+    assert (folder / "cover.jpg").read_bytes() == b"\xff\xd8\xff\xe0 the cover"
+    assert not (folder / "Covers").exists()
+
+
+def test_a_cover_named_image_of_the_rip_stays_the_cover(tmp_path):
+    # the decision alone: a folder with its own front scan keeps it
+    names = ["Band - Album [Front].jpg", "01.flac"]
+    assert any(picks.ext_of(n) in picks.IMAGE_EXTS and any(w in n.lower() for w in picks.COVER_WORDS) for n in names)
+    assert not any(picks.ext_of(n) in picks.IMAGE_EXTS and any(w in n.lower() for w in picks.COVER_WORDS)
+                   for n in ["Back.jpg", "01.flac", "cover.txt"])  # fmt: skip
