@@ -144,3 +144,16 @@ def test_the_fixture_artist_through_the_worker(tmp_path):
     steps = [s["step"] for s in artist_task.summary(w.conn, tid)["steps"]]
     assert steps[-1] == "finish" and "check" in steps
     assert lock_holder(str(tmp_path / "work")) == ""
+
+
+def test_a_step_a_person_accepted_stays_on_the_record(tmp_path):
+    fake_artist(tmp_path / "music")
+    w = Worker(settings_for(tmp_path), name="w")
+    tid = artist_task.queue(w.conn, "A", **OFF)
+    w.conn.execute("UPDATE tasks SET stop_requested = 1 WHERE id = ?", (tid,))
+    assert w.run_once() == "stopped"
+    w.conn.execute("UPDATE tasks SET note = 'decode: 1 of 1 files failed (decode.tsv); look' WHERE id = ?", (tid,))
+    assert tasks.resume(w.conn, tid, who="alice", args={"accept_decode": True}, skip="decode")
+    w.run_once()  # the fake file goes as far as it can; the record is what counts here
+    st = json.load(open(tmp_path / "work" / "A" / "status.json"))
+    assert "decode accepted by alice (decode: 1 of 1 files failed (decode.tsv))" in st["notes"], st

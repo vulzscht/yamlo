@@ -86,6 +86,16 @@ def setup(run: tasks.Run, first: str) -> None:
     except Stop as e:
         p.stopped(start, e)
         raise tasks.Stopped(_why(start, e)) from None
+    # a step a person accepted instead of running (resume with skip) stays
+    # on the artist's record, with who and what
+    for r in run.conn.execute("SELECT step, result FROM task_steps WHERE task_id = ?", (run.id,)):
+        res = json.loads(r["result"] or "{}")
+        if "skipped_by" in res:
+            what = (res.get("note") or "").split(";")[0]
+            note = f"{r['step']} accepted by {res['skipped_by'] or 'someone'}" + (f" ({what})" if what else "")
+            if note not in p.notes:
+                p.notes.append(note[:300])
+    p.status(notes=p.notes)
 
 
 def _step(name: str):
