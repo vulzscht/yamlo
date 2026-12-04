@@ -23,12 +23,16 @@ import glob
 import hashlib
 import json
 import os
+import re
 from collections import Counter
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from . import db, tasks
 
 FINAL = ("imported", "problems", "double", "gone")
+# a card in one of these keeps its pick: undo it first
+DONE = ("imported", "problems", "double")
 RETRY = {"failed": "failed", "not-taken": "failed", "undone": "waiting"}
 # a candidate's evidence, as the earlier tool marked it, apart from its fields
 EVIDENCE_KEYS = ("name_match", "scan_match", "name_fit", "found_by", "in_library")
@@ -226,3 +230,169 @@ def import_review(conn, work_dir: str, page_picks: str | None = None, apply: boo
         conn.execute("ROLLBACK")
         raise
     return dict(sorted(c.items()))
+
+
+# --- a person's pick ---------------------------------------------------------------------------------
+
+
+class Refused(Exception):  # noqa: N818 -- an answer, not an error
+    """A request a rule refuses: the rule's name, why, the HTTP status, and
+    anything the caller needs to go on (the current version)."""
+
+    def __init__(self, rule: str, detail: str, status: int = 409, **extra):
+        super().__init__(detail)
+        self.rule, self.detail, self.status, self.extra = rule, detail, status, extra
+
+
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+LINKS = "a MusicBrainz release (URL or id), a Discogs release (URL or discogs:<id>) or a Bandcamp album URL"
+
+
+def parse_link(text: str) -> tuple[str, str]:
+    """(kind, value) of a pasted link: a MusicBrainz release URL or bare id,
+    `discogs.com/.../release/N` or `discogs:N`, a `*.bandcamp.com/album/...`
+    URL. Anything else is refused with the reason."""
+    t = (text or "").strip()
+    if not t:
+        raise Refused("bad-link", "no link given", 422)
+    m = re.fullmatch(r"discogs:\s*(\d+)", t, re.I)
+    if m:
+        return "discogs", m.group(1)
+    if UUID.fullmatch(t):
+        return "release", t.lower()
+    u = urlsplit(t if "://" in t else "https://" + t)
+    host = (u.hostname or "").lower()
+    if u.scheme not in ("http", "https") or not host:
+        raise Refused("bad-link", f"not a link: expected {LINKS}", 422)
+
+    def on(site: str) -> bool:
+        return host == site or host.endswith("." + site)
+
+    if on("musicbrainz.org"):
+        m = re.match(r"/release/([0-9a-fA-F-]{36})(?:/|$)", u.path)
+        if m and UUID.fullmatch(m.group(1)):
+            return "release", m.group(1).lower()
+        if u.path.startswith("/release-group/"):
+            raise Refused("bad-link", "a MusicBrainz release group: open it and pick one of its releases", 422)
+        raise Refused("bad-link", "a MusicBrainz link, but not to a release", 422)
+    if on("discogs.com"):
+        m = re.search(r"/release/(\d+)(?:[-/]|$)", u.path)
+        if m:
+            return "discogs", m.group(1)
+        if "/master/" in u.path:
+            raise Refused("bad-link", "a Discogs master: open it and pick one of its releases", 422)
+        raise Refused("bad-link", "a Discogs link, but not to a release", 422)
+    if host.endswith(".bandcamp.com"):
+        if re.match(r"/album/[^/]+/?$", u.path):
+            return "bandcamp", f"https://{host}{u.path.rstrip('/')}"
+        raise Refused("bad-link", "a Bandcamp link, but not to an album (/album/...)", 422)
+    raise Refused("bad-link", f"{host} is none of the sites a pick comes from: expected {LINKS}", 422)
+
+
+def manual_details(value) -> dict:
+    """A manual pick's details, checked: artist, album, tracks [{title,
+    seconds?, artist?}] in file order; date, label, catno, country, media,
+    comment optional."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise Refused("bad-manual", "the details are not JSON", 422) from None
+    if not isinstance(value, dict):
+        raise Refused("bad-manual", "the details are not an object", 422)
+    for k in ("artist", "album"):
+        if not isinstance(value.get(k), str) or not value[k].strip():
+            raise Refused("bad-manual", f"{k} is missing", 422)
+    for k in ("date", "label", "catno", "country", "media", "comment"):
+        if value.get(k) is not None and not isinstance(value[k], str):
+            raise Refused("bad-manual", f"{k} is not text", 422)
+    if value.get("date") and not re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", value["date"].strip()):
+        raise Refused("bad-manual", "date is not YYYY, YYYY-MM or YYYY-MM-DD", 422)
+    tracks = value.get("tracks")
+    if not isinstance(tracks, list) or not tracks:
+        raise Refused("bad-manual", "tracks is not a list of tracks", 422)
+    for n, t in enumerate(tracks, 1):
+        if not isinstance(t, dict) or not isinstance(t.get("title"), str) or not t["title"].strip():
+            raise Refused("bad-manual", f"track {n} has no title", 422)
+        s = t.get("seconds")
+        if s is not None and (isinstance(s, bool) or not isinstance(s, int | float) or s < 0):
+            raise Refused("bad-manual", f"track {n}: seconds is not a length", 422)
+        if t.get("artist") is not None and not isinstance(t["artist"], str):
+            raise Refused("bad-manual", f"track {n}: artist is not text", 422)
+    return value
+
+
+def pick_value(kind: str | None, value=None, link: str | None = None) -> tuple[str, str]:
+    """(kind, value) as stored, from a pick request: a link, or a kind and
+    its value, checked."""
+    if link is not None:
+        return parse_link(link)
+    if kind == "skip":
+        return "skip", ""
+    if kind == "manual":
+        return "manual", json.dumps(manual_details(value), ensure_ascii=False)
+    if kind not in ("release", "discogs", "bandcamp"):
+        raise Refused("bad-pick", "kind is none of release, discogs, bandcamp, manual, skip (or send a link)", 422)
+    if not isinstance(value, str) or not value.strip():
+        raise Refused("bad-pick", f"a {kind} pick needs a value", 422)
+    v = value.strip()
+    if kind == "discogs" and v.isdigit():
+        return "discogs", v
+    got = parse_link(v)
+    if got[0] != kind:
+        raise Refused("bad-link", f"a {kind} pick, but the value is a {got[0]} link", 422)
+    return got
+
+
+def _card_for_write(conn, aid: str, version: int | None):
+    row = conn.execute("SELECT id, status, version, artist_folder FROM albums WHERE id = ?", (aid,)).fetchone()
+    if row is None:
+        raise Refused("no-such-card", f"no card {aid}", 404)
+    if version is not None and row["version"] != version:
+        raise Refused("version-changed", f"the card changed: version {row['version']}, not {version}",
+                      version=row["version"])  # fmt: skip
+    if row["status"] in DONE:
+        raise Refused("done-already", f"the card is {row['status']}: undo it first")
+    return row
+
+
+def set_pick(conn, aid: str, version: int | None, kind: str, value: str, summary: str = "", who: str = "") -> dict:
+    """A person's pick on the card (replacing any pick, an auto one too):
+    the version bumped, the status recomputed, an event."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _card_for_write(conn, aid, version)
+        conn.execute(
+            "INSERT OR REPLACE INTO picks (album_id, kind, value, auto, summary, who, at) VALUES (?, ?, ?, 0, ?, ?, ?)",
+            (aid, kind, value, summary, who, db.now()),
+        )
+        conn.execute("UPDATE albums SET version = version + 1, updated = ? WHERE id = ?", (db.now(), aid))
+        st = refresh(conn, aid)
+        tasks.event(conn, "pick", who, artist=row["artist_folder"], album=aid, kind=kind, value=value[:300])
+        out = conn.execute("SELECT version FROM albums WHERE id = ?", (aid,)).fetchone()
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"album": aid, "status": st, "version": out["version"], "pick": {"kind": kind, "value": value}}
+
+
+def clear_pick(conn, aid: str, version: int | None, who: str = "") -> dict:
+    """The card's pick taken away (a pick, not data)."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _card_for_write(conn, aid, version)
+        old = conn.execute("SELECT kind, value FROM picks WHERE album_id = ?", (aid,)).fetchone()
+        if old is None:
+            raise Refused("not-picked", "the card has no pick")
+        conn.execute("DELETE FROM picks WHERE album_id = ?", (aid,))
+        conn.execute("UPDATE albums SET version = version + 1, updated = ? WHERE id = ?", (db.now(), aid))
+        st = refresh(conn, aid)
+        tasks.event(conn, "pick cleared", who, artist=row["artist_folder"], album=aid, kind=old["kind"],
+                    value=old["value"][:300])  # fmt: skip
+        out = conn.execute("SELECT version FROM albums WHERE id = ?", (aid,)).fetchone()
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"album": aid, "status": st, "version": out["version"], "pick": None}

@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo review{% if artist is not none %}: {{ artist }}{% endif %}</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee;
+            --accent: #2550b8; --soft: #e8edf8; --warn: #9a5b00; --warn-soft: #fbf0dc; --ok-soft: #e3f3ea; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423;
+              --accent: #86a6ff; --soft: #1f2a45; --warn: #f0b456; --warn-soft: #36290f; --ok-soft: #16301f; }
+    }
+    * { box-sizing: border-box; }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+    h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    a { color: inherit; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13.5px; }
+    td, th { text-align: left; padding: 4px 8px 4px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: normal; white-space: nowrap; }
+    td.n, th.n { text-align: right; }
+    td.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+    tr.chosen td { background: var(--soft); }
+    pre { background: var(--btn); padding: 8px; overflow-x: auto; font-size: 12px; max-height: 360px; white-space: pre; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; white-space: nowrap; }
+    button.main { border-color: var(--accent); color: var(--accent); }
+    button.danger { border-color: var(--bad); color: var(--bad); }
+    button:disabled { opacity: .5; cursor: default; }
+    input, textarea, select { font: inherit; font-size: 13px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 0; }
+    textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 14px 0; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .chip { font-size: 13px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; background: var(--btn); white-space: nowrap; }
+    .chip.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; display: grid; gap: 6px; min-width: 0; }
+    .card.picked, .card.auto { border-color: var(--accent); }
+    .set { border: 1px dashed var(--muted); border-radius: 10px; padding: 6px 10px; margin: 14px 0; }
+    .set > .muted { font-size: 13px; }
+    .head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; }
+    .path { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); overflow-wrap: anywhere; }
+    .pill { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 0 8px; white-space: nowrap; background: var(--btn); }
+    .pill.todo, .pill.warn { background: var(--warn-soft); color: var(--warn); }
+    .pill.picked, .pill.auto, .pill.fit { background: var(--soft); color: var(--accent); }
+    .pill.done, .pill.ok { background: var(--ok-soft); color: var(--ok); }
+    .pill.bad { background: var(--warn-soft); color: var(--bad); }
+    .badges .pill { white-space: normal; margin: 1px 0; }
+    .verdict { font-size: 14px; }
+    .actions { display: flex; gap: 6px 8px; flex-wrap: wrap; align-items: center; }
+    .actions input[type=text] { flex: 1 1 260px; }
+    .wrap { overflow-x: auto; }
+    details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+    .scans { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .scans img { height: 110px; width: auto; max-width: 180px; object-fit: contain; border: 1px solid var(--line); border-radius: 4px; background: var(--btn); }
+    .manual { display: grid; gap: 6px; grid-template-columns: 1fr 1fr 9em; margin-top: 6px; }
+    .manual textarea, .manual .actions { grid-column: 1 / -1; }
+    [hidden] { display: none !important; }
+    .err { color: var(--bad); font-size: 13px; }
+    #msg { min-height: 1.5em; }
+    @media (max-width: 640px) { .manual { grid-template-columns: 1fr; } th.note, td.note { display: none; } }
+  </style>
+</head>
+<body>
+<main>
+  {% macro group_pill(g) -%}
+    {%- set names = {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"} -%}
+    <span class="pill {{ 'done' if g == 'done' else g }}">{{ names.get(g, g) }}</span>
+  {%- endmacro %}
+  {% macro qs(a=artist, g=group, k=kind, p=None) -%}
+    ?{% if a is not none %}artist={{ a|urlencode }}&amp;{% endif %}{% if g %}group={{ g }}&amp;{% endif %}{% if k %}kind={{ k }}&amp;{% endif %}{% if q %}q={{ q|urlencode }}&amp;{% endif %}{% if p %}page={{ p }}{% endif %}
+  {%- endmacro %}
+{% macro render_card(c) %}
+  {% set v = c.view %}
+  {% set f = c.facts %}
+  {% set imported = c.status in ("imported", "problems") %}
+  {% set locked = c.status in ("imported", "problems", "double") %}
+  <article class="card {{ c.group }}" id="a-{{ c.id }}" data-id="{{ c.id }}" data-version="{{ c.version }}"
+           data-set="{% for s in c.set if s.id != c.id %}{{ s.id }}{% if not loop.last %},{% endif %}{% endfor %}">
+    <div class="head">
+      <h3>{{ c.name }}</h3>
+      <span>{{ group_pill(c.group) }} <span class="muted">{{ c.status }}</span></span>
+    </div>
+    <div class="path">{{ c.rel or c.folder }}</div>
+    <div class="muted" style="font-size: 13px">
+      {%- if f.files %}{{ f.files }} files{% endif %}{% if f.formats %} · {{ f.formats|join(", ") if f.formats is not string else f.formats }}{% endif %}{% if c.size %} · {{ c.size }}{% endif %}
+      {%- if f.tag_album %} · tags say <b>{{ f.tag_artist }} – {{ f.tag_album }}</b>{% endif %}
+      {%- if c.scans_total %} · {{ c.scans_total }} images{% endif %}</div>
+    {% if f.error %}<div class="err">The tagger's lookup failed: {{ f.error }}</div>{% endif %}
+
+    <div class="verdict">
+      {% if v.kind == "auto" %}
+        <span class="pill ok">auto</span> {% if v.release %}<a href="{{ v.release.url }}" target="_blank" rel="noopener">{{ v.release.kind }} {{ v.release.value }}</a>{% endif %}: {{ v.reason }}
+      {% elif v.kind == "album" %}
+        <span class="pill picked">album</span>
+        {% if v.album %}<b>{{ v.album.title }}</b>{% if v.album.year %} ({{ v.album.year }}){% endif %}{% if v.album.also %} <span class="muted">also: {{ v.album.also|join(", ") }}</span>{% endif %}:{% endif %}
+        {{ v.reason }}; its editions are ranked below.
+        {% if v.box_pick %}<div class="muted">This disc alone would be <a href="{{ v.box_pick.url }}" target="_blank" rel="noopener">{{ v.box_pick.value }}</a>.</div>{% endif %}
+      {% elif v.kind in ("not-found", "no-artist") %}
+        <span class="pill warn">{{ v.kind }}</span> {{ v.reason }}
+        {% for l in v.links %} · <a href="{{ l.url }}" target="_blank" rel="noopener">search {{ l.name }}</a>{% endfor %}
+      {% elif v.kind == "earlier" %}
+        <span class="pill">not identified yet</span>{% if v.earlier %} the earlier tool suggested <a href="{{ v.earlier.url }}" target="_blank" rel="noopener">{{ v.earlier.value }}</a>{% if v.earlier.why %} ({{ v.earlier.why }}){% endif %}{% endif %}
+      {% else %}
+        <span class="pill">not identified yet</span>
+      {% endif %}
+      {% if v.artist %}<div class="muted" style="font-size: 13px">artist: {{ v.artist }}{% if v.artist_why %} ({{ v.artist_why }}){% endif %}</div>{% endif %}
+    </div>
+
+    {% if c.pick %}
+      <div>{% if c.pick.kind == "skip" %}<b>None of these</b>{% else %}Picked{% if c.pick.auto %} <span class="pill auto">auto</span>{% endif %}:
+        {% if c.pick.url %}<a href="{{ c.pick.url }}" target="_blank" rel="noopener">{{ c.pick.kind }} {{ c.pick.value }}</a>{% elif c.pick.kind == "manual" %}details by hand{% else %}{{ c.pick.kind }} {{ c.pick.value }}{% endif %}
+        {% if c.pick.summary %}<span class="muted">· {{ c.pick.summary }}</span>{% endif %}{% endif %}
+        <span class="muted" style="font-size: 13px">· {{ c.pick.who or "someone" }}, {{ c.pick.at }}</span>
+        {% if not locked %}<button data-act="clear">clear the pick</button>{% endif %}</div>
+      {% if c.pick.kind == "manual" %}<details><summary>the details</summary><pre>{{ c.pick.value }}</pre></details>{% endif %}
+    {% endif %}
+    {% for t in c.tasks %}<div class="muted">task {{ t.id }} ({{ t.kind }}) is {{ t.state }}</div>{% endfor %}
+
+    {% if c.candidates %}
+    <div class="wrap"><table>
+      <tr><th>match</th><th>release</th><th>year</th><th>country</th><th>label</th><th>cat. no.</th><th>media</th><th class="n">tracks</th><th class="note">evidence</th><th></th></tr>
+      {% for x in c.candidates %}
+      {% if loop.index == 9 %}</table></div><details><summary>{{ c.candidates|length - 8 }} more candidates</summary><div class="wrap"><table>{% endif %}
+      <tr class="{{ 'chosen' if x.chosen }}">
+        <td class="n" title="{{ x.source }}">{{ x.match }}</td>
+        <td><a href="{{ x.url }}" target="_blank" rel="noopener">{{ x.title or x.release_id }}</a> <span class="muted" style="font-size: 12px">{{ x.source }}</span></td>
+        <td>{{ x.year }}</td><td>{{ x.country }}</td><td>{{ x.label }}</td><td class="mono">{{ x.catno }}</td><td>{{ x.media }}</td>
+        <td class="n">{{ x.tracks if x.tracks is not none else '' }}{% if x.missing %} <span class="warn">· {{ x.missing }} missing</span>{% endif %}{% if x.extra %} <span class="warn">· {{ x.extra }} extra</span>{% endif %}</td>
+        <td class="note badges">{% for tone, text in x.badges %}<div><span class="pill {{ tone }}">{{ text }}</span></div>{% endfor %}
+          {% if x.notes %}<div class="muted" style="font-size: 12px">{{ x.notes|join("; ") }}</div>{% endif %}
+          {% if x.barcode %}<div class="path">{{ x.barcode }}</div>{% endif %}</td>
+        <td>{% if x.chosen %}<span class="pill picked">picked</span>{% elif not locked %}<button class="main" data-act="pick" data-kind="{{ x.kind }}" data-value="{{ x.value }}" data-summary="{{ x.summary }}">pick</button>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% if c.candidates|length > 8 %}</details>{% endif %}
+    {% elif v.kind not in ("not-found", "no-artist") and not locked %}
+      <div class="muted">No candidates. Paste a link if you know the release.</div>
+    {% endif %}
+
+    {% if f.nfo %}<details><summary>{{ f.nfo_name or "NFO" }}</summary><pre>{{ f.nfo }}</pre></details>{% endif %}
+    {% if f.name_hints %}<details><summary>what the rip files call it</summary><pre>{% for h in f.name_hints %}{{ h.on }}: {{ h.text }}
+{% endfor %}</pre></details>{% endif %}
+    {% if f.file_names %}<details><summary>file names ({{ f.file_names|length }})</summary><pre>{{ f.file_names|join("\n") }}</pre></details>{% endif %}
+    {% if c.scans %}<details><summary>scans ({{ c.scans_total }})</summary><div class="scans">
+      {% for s in c.scans %}<a href="/api/v1/albums/{{ c.id }}/scans/{{ s.path|urlencode }}" target="_blank" rel="noopener">{% if s.inline %}<img loading="lazy" alt="{{ s.path }}" src="/api/v1/albums/{{ c.id }}/scans/{{ s.path|urlencode }}">{% else %}{{ s.path }}{% endif %}</a>{% endfor %}
+      {% if c.scans_total > c.scans|length %}<span class="muted">and {{ c.scans_total - c.scans|length }} more</span>{% endif %}
+    </div></details>{% endif %}
+    {% if c.results %}<details {{ 'open' if c.status in ('failed', 'problems') }}><summary>results ({{ c.results|length }}), last: {{ c.results[-1].status }}</summary><div class="wrap"><table>
+      <tr><th>when</th><th>status</th><th class="n">files</th><th>detail</th><th>task</th></tr>
+      {% for r in c.results %}<tr><td class="muted">{{ r.at }}</td><td class="{{ 'ok' if r.status == 'imported' else 'bad' if r.status in ('failed', 'problems', 'not-taken') else '' }}">{{ r.status }}</td><td class="n">{{ r.files if r.files is not none else '' }}</td><td>{{ r.detail }}</td><td>{% if r.task_id %}<a href="/api/v1/tasks/{{ r.task_id }}">{{ r.task_id }}</a>{% endif %}</td></tr>{% endfor %}
+    </table></div></details>{% endif %}
+
+    <div class="actions">
+      {% if not locked %}
+        <input type="text" data-link placeholder="or paste a MusicBrainz, Discogs or Bandcamp link" aria-label="Release link for {{ c.name }}">
+        <button class="main" data-act="link">use link</button>
+        {% if not (c.pick and c.pick.kind == "skip") %}<button data-act="skip">none of these</button>{% endif %}
+        <button data-act="manual-open">by hand…</button>
+      {% endif %}
+      <button data-act="identify" {{ 'disabled' if c.tasks }}>identify again</button>
+      {% if imported %}
+        <button class="danger" data-act="undo" {{ 'disabled' if c.tasks }}>undo the import</button>
+      {% endif %}
+      {% if c.pick and c.pick.kind != "skip" and c.status != "double" and (imported or c.status in ("failed", "waiting", "picked")) and c.results %}
+        <button class="danger" data-act="reimport" {{ 'disabled' if c.tasks }}>import again</button>
+      {% endif %}
+    </div>
+    {% if not locked %}
+    <form class="manual" data-manual hidden onsubmit="return false">
+      <input name="artist" placeholder="artist" aria-label="Artist" required>
+      <input name="album" placeholder="album" aria-label="Album" required>
+      <input name="date" placeholder="YYYY-MM-DD" aria-label="Date">
+      <textarea name="tracks" rows="6" placeholder="one track per line, in file order: title | m:ss" aria-label="Tracks"></textarea>
+      <div class="actions"><button class="main" data-act="manual">save the details</button><span class="muted" style="font-size: 13px">{{ f.files or "?" }} audio files: as many tracks</span></div>
+    </form>
+    {% endif %}
+    <div class="err" data-err></div>
+  </article>
+{% endmacro %}
+
+  <h1>Review{% if artist is not none %}: {{ artist or "(no artist folder)" }}{% endif %}</h1>
+  <div class="muted"><a href="/">yamlo</a> · <a href="/review">all artists</a> · {{ totals.total }} cards
+    {%- for g, n in totals.groups.items() %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endfor %}</div>
+
+  <form class="bar" method="get" action="/review">
+    {% if artist is not none %}<input type="hidden" name="artist" value="{{ artist }}">{% endif %}
+    {% if group %}<input type="hidden" name="group" value="{{ group }}">{% endif %}
+    {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    <input type="search" name="q" value="{{ q }}" placeholder="search folder, album, artist" aria-label="Search" style="flex: 1 1 240px">
+    <button type="submit">search</button>
+  </form>
+  <div class="bar">
+    <div class="chips" aria-label="Status">
+      <a class="chip {{ 'on' if not group }}" href="/review{{ qs(g=None) }}">any status</a>
+      {% for g in groups %}<a class="chip {{ 'on' if group == g }}" href="/review{{ qs(g=g) }}">{{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }}</a>{% endfor %}
+    </div>
+    <div class="chips" aria-label="Verdict">
+      <a class="chip {{ 'on' if not kind }}" href="/review{{ qs(k=None) }}">any verdict</a>
+      {% for k in verdicts %}<a class="chip {{ 'on' if kind == k }}" href="/review{{ qs(k=k) }}">{{ k }}</a>{% endfor %}
+    </div>
+  </div>
+  <div id="msg" class="muted"></div>
+
+{% if artists is defined %}
+  <h2>Artists ({{ artists|length }})</h2>
+  {% if artists %}
+  <div class="wrap"><table>
+    <tr><th>artist folder</th><th class="n">to do</th><th class="n">picked</th><th class="n">auto</th><th class="n">done</th><th class="n">cards</th></tr>
+    {% for a in artists %}
+      <tr><td><a href="/review{{ qs(a=a.artist) }}">{{ a.artist or "(none)" }}</a></td>
+        <td class="n {{ 'warn' if a.todo }}">{{ a.todo or '' }}</td><td class="n">{{ a.picked or '' }}</td>
+        <td class="n">{{ a.auto or '' }}</td><td class="n muted">{{ a.done or '' }}</td><td class="n muted">{{ a.total }}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">No cards{% if group or kind %} in this filter{% endif %}.</p>{% endif %}
+{% else %}
+  {% if artist is not none %}
+  <div class="bar">
+    <span>{{ here.total }} cards{% for g, n in here.groups.items() %}{% if n %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endif %}{% endfor %}</span>
+    <button class="main" data-act="import" data-artist="{{ artist }}" data-n="{{ to_import }}" {{ 'disabled' if not to_import }}>import the picked ones ({{ to_import }})</button>
+  </div>
+  {% endif %}
+  <h2>{{ shown.total }} cards{% if group or kind or q %} in this filter{% endif %}{% if pages > 1 %} · page {{ page }} of {{ pages }}{% endif %}</h2>
+  {% set last = namespace(artist=None) %}
+  {% for u in units %}
+    {% if artist is none and u[0].artist_folder != last.artist %}{% set last.artist = u[0].artist_folder %}<h2><a href="/review{{ qs(a=u[0].artist_folder) }}">{{ u[0].artist_folder or "(none)" }}</a></h2>{% endif %}
+    {% if u[0].set %}
+      <section class="set">
+        <div class="muted">One set of {{ u[0].set|length }} disc folders: {% for s in u[0].set %}{{ s.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if u|length < u[0].set|length %} ({{ u|length }} in this filter){% endif %}. A set is picked on one release; the import takes the discs together.</div>
+        {% for c in u %}{{ render_card(c) }}{% endfor %}
+      </section>
+    {% else %}
+      {{ render_card(u[0]) }}
+    {% endif %}
+  {% else %}
+    <p class="muted">No cards here.</p>
+  {% endfor %}
+  {% if pages > 1 %}
+  <div class="bar">
+    {% if page > 1 %}<a class="chip" href="/review{{ qs(p=page - 1) }}">previous</a>{% endif %}
+    <span class="muted">page {{ page }} of {{ pages }}</span>
+    {% if page < pages %}<a class="chip" href="/review{{ qs(p=page + 1) }}">next</a>{% endif %}
+  </div>
+  {% endif %}
+{% endif %}
+
+  <p class="muted">{{ s.time }} UTC{% if who %} · {{ who }}{% endif %} · <a href="/api/v1/albums{{ qs() }}">as JSON</a> · <a href="/api/v1/docs">API</a></p>
+</main>
+
+
+<script>
+  const msg = document.getElementById("msg");
+  const key = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  async function call(method, url, body, headers) {
+    const r = await fetch(url, { method, headers: { "content-type": "application/json", ...(headers || {}) }, body: method === "GET" ? undefined : JSON.stringify(body || {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(j.detail || r.status); e.rule = j.rule; throw e; }
+    return j;
+  }
+  const pickUrl = (id) => `/api/v1/albums/${encodeURIComponent(id)}/pick`;
+  async function pick(card, body) {
+    await call("PUT", pickUrl(card.dataset.id), body, { "if-match": card.dataset.version });
+    const others = (card.dataset.set || "").split(",").filter(Boolean);
+    if (body.kind && body.kind !== "skip" && others.length
+        && confirm(`Pick the same release on the other ${others.length} disc folders of this set?`)) {
+      for (const id of others) {
+        const a = await call("GET", `/api/v1/albums/${encodeURIComponent(id)}`);
+        if (["imported", "problems", "double"].includes(a.status)) continue;
+        await call("PUT", pickUrl(id), body, { "if-match": String(a.version) });
+      }
+    }
+  }
+  function seconds(s) {
+    const p = s.trim().split(":").map(Number);
+    if (!s.trim() || p.some(isNaN)) return null;
+    return p.reduce((acc, x) => acc * 60 + x, 0);
+  }
+  function manual(form) {
+    const v = (n) => form.elements[n].value.trim();
+    const tracks = v("tracks").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+      const i = l.lastIndexOf("|");
+      if (i < 0) return { title: l };
+      const s = seconds(l.slice(i + 1));
+      if (s === null) throw new Error(`not a length (m:ss): ${l}`);
+      return { title: l.slice(0, i).trim(), seconds: s };
+    });
+    const out = { artist: v("artist"), album: v("album"), tracks };
+    if (v("date")) out.date = v("date");
+    return out;
+  }
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-act]");
+    if (!b) return;
+    ev.preventDefault();
+    const card = b.closest("article.card");
+    const err = card ? card.querySelector("[data-err]") : msg;
+    const id = card && card.dataset.id;
+    const d = b.dataset;
+    if (d.act === "manual-open") { const f = card.querySelector("[data-manual]"); f.hidden = !f.hidden; return; }
+    b.disabled = true;
+    err.textContent = "";
+    try {
+      if (d.act === "pick") {
+        await pick(card, { kind: d.kind, value: d.value, summary: d.summary });
+      } else if (d.act === "link") {
+        await pick(card, { link: card.querySelector("[data-link]").value });
+      } else if (d.act === "skip") {
+        await pick(card, { kind: "skip" });
+      } else if (d.act === "manual") {
+        await pick(card, { kind: "manual", value: manual(card.querySelector("[data-manual]")) });
+      } else if (d.act === "clear") {
+        await call("DELETE", pickUrl(id), {}, { "if-match": card.dataset.version });
+      } else if (d.act === "identify") {
+        const t = await call("POST", `/api/v1/albums/${encodeURIComponent(id)}/identify`, {}, { "idempotency-key": key() });
+        msg.textContent = `identify: task ${t.task} queued`;
+      } else if (d.act === "undo" || d.act === "reimport") {
+        const what = d.act === "undo" ? "Take this import back into the card's folder" : "Import this card again (an imported one is undone first)";
+        if (!confirm(`${what}? This moves files on the share.`)) { b.disabled = false; return; }
+        const t = await call("POST", `/api/v1/albums/${encodeURIComponent(id)}/${d.act}`, {}, { "idempotency-key": key() });
+        msg.textContent = `${d.act}: task ${t.task} queued`;
+      } else if (d.act === "import") {
+        if (!confirm(`Import the ${d.n} picked cards of ${d.artist}? This moves files on the share.`)) { b.disabled = false; return; }
+        const t = await call("POST", "/api/v1/picks/import", { artist: d.artist }, { "idempotency-key": key() });
+        msg.textContent = `import: task ${t.task} queued`;
+      }
+      location.reload();
+    } catch (e) {
+      err.textContent = String(e.message || e) + (e.rule === "version-changed" ? " (reload the page)" : "");
+      err.className = card ? "err" : "bad";
+      b.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

@@ -19,7 +19,10 @@ yamlo does what beets alone does not:
 **Status: phase 2, in progress.** The library work runs as a package
 (`yamlo artist <folder>`: decode, normalise, ALAC twins, manifest, the
 tagger, identify, check, extras, torrents, park, tidy) and as a worker task,
-one step at a time. The review, doubles and cover pages are still to come.
+one step at a time. The Review page (`/review`) shows each album the tagger
+did not take with its verdict and candidates; a person picks there, and the
+import, undo and reimport run as tasks. The doubles and cover pages are
+still to come.
 
 ## Run
 

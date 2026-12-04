@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import __version__, artist_task, db, library, queue, tasks
+from . import __version__, artist_task, db, library, queue, review_web, tasks
 from . import artists as _artists  # noqa: F401  (registers the scan kind)
 from . import picks as _picks  # noqa: F401  (registers the import-picks kind)
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             host = request.headers.get("host", "")
             json_body = request.headers.get("content-type", "").split(";")[0].strip() == "application/json"
             if (origin and urlsplit(origin).netloc != host) or (not origin and not json_body):
-                return JSONResponse({"detail": "refused: not from this page"}, status_code=403)
+                return JSONResponse({"detail": "refused: not from this page", "rule": "same-origin"}, status_code=403)
         return await call_next(request)
 
     def conn():
@@ -208,6 +208,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"task": tasks.enqueue(c, "scan", who=who(request))}
         finally:
             c.close()
+
+    # ---- the review
+    review_web.register(app, settings, status, who)
 
     return app
 

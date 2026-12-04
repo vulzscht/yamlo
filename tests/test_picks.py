@@ -185,6 +185,41 @@ def test_a_manual_pick_imported_undone_and_imported_again(tmp_path):
 
 
 @needs_tools
+def test_undo_and_reimport_run_as_tasks_in_the_worker(tmp_path):
+    s = settings_for(tmp_path)
+    w = Worker(s, name="w")
+    music, inbox, work = tmp_path / "music", tmp_path / "inbox", tmp_path / "work"
+    src = music / "A" / "Album"
+    fixtures._tracks(src, "flac", fixtures.FLAC)
+    lf.manifest(list(lf.walk([str(src)])), str(work / "A" / "beets" / "manifest.tsv"))
+    lf.park([str(src)], str(music / "A"), str(music), str(inbox), str(work / "A" / "parked.tsv"))
+    folder = inbox / "A" / "Album"
+    aid = card(w.conn, folder, "manual", manual())
+    picks.queue(w.conn, who="alice", **OPTS)
+    assert w.run_once() == "done" and status(w.conn, aid) == "imported"
+    tid = picks.queue_card(w.conn, "undo", aid, who="alice", plugins=OFFLINE)
+    assert w.run_once() == "done"
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])
+    assert res["tracks"] == 3 and "beet remove" in res["beet_remove"] and "moves" not in res
+    ev = w.conn.execute("SELECT who, detail FROM events WHERE kind = 'pick undone' AND task_id = ?", (tid,)).fetchone()
+    assert ev["who"] == "alice" and json.loads(ev["detail"])["beet_remove"] == res["beet_remove"]
+    assert len(audio_under(folder)) == 3 and status(w.conn, aid) == "waiting"
+    assert lock_holder(str(work)) == ""
+    # beets still lists the album: the reimport task says what a person runs first
+    tid = picks.queue_card(w.conn, "reimport", aid, who="alice", plugins=OFFLINE)
+    assert w.run_once() == "done"
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])
+    assert res["waiting_for"].startswith("BEETSDIR=") and "task" not in res
+    rm = subprocess.run(res["waiting_for"], shell=True, capture_output=True, text=True)
+    assert rm.returncode == 0, rm.stderr
+    tid = picks.queue_card(w.conn, "reimport", aid, who="alice", plugins=OFFLINE, sets={"wave": "test"})
+    assert w.run_once() == "done"
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])
+    assert res["task"] and w.run_once() == "done"  # the import-picks task it queued
+    assert status(w.conn, aid) == "imported" and lock_holder(str(work)) == ""
+
+
+@needs_tools
 def test_disc_folders_picked_as_one_release_are_gathered_and_mapped(tmp_path, monkeypatch):
     s = settings_for(tmp_path)
     w = Worker(s, name="w")
