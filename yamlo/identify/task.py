@@ -47,9 +47,10 @@ NOT_AGAIN = ("imported", "problems", "double", "gone")
 
 
 def client_for(settings) -> Client:
-    """The shared client with its answers cached under the data dir."""
-    return Client(settings.user_agent, cache_dir=os.path.join(str(settings.data_dir), "http-cache"),
-                  discogs_token=settings.discogs_token)  # fmt: skip
+    """The shared client, its answers cached in the cache dir (the data dir's
+    http-cache unless the settings name another)."""
+    cache = settings.http_cache_dir or os.path.join(str(settings.data_dir), "http-cache")
+    return Client(settings.user_agent, cache_dir=str(cache), discogs_token=settings.discogs_token)
 
 
 def select(conn, args: dict) -> list:
