@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo tokens</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 760px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: normal; }
+    button, input, select { font: inherit; font-size: 14px; padding: 3px 8px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; }
+    .wrap { overflow-x: auto; }
+    form { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+    #new { word-break: break-all; padding: 10px; border: 1px solid var(--line); border-radius: 8px; display: none; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Agent tokens</h1>
+  <p class="muted"><a href="/">yamlo</a> · for programs that use the API (<a href="/api/v1/docs">API</a>). A token is shown once, when made; only its hash is kept. <b>read</b> only reads; <b>write</b> also picks, identifies, imports, undoes. No token can delete or manage tokens.</p>
+  <form id="make">
+    <input name="name" placeholder="name, e.g. claude-agent" required maxlength="60" pattern="[A-Za-z0-9._-]+">
+    <select name="scope"><option value="read">read</option><option value="write">write</option></select>
+    <button type="submit">make a token</button>
+  </form>
+  <div id="new"></div>
+  <div id="msg" class="bad"></div>
+  <div class="wrap"><table>
+    <tr><th>name</th><th>scope</th><th>made</th><th>by</th><th>last used</th><th></th></tr>
+    {% for t in tokens %}
+      <tr class="{{ 'muted' if t.revoked }}">
+        <td>{{ t.name }}</td><td>{{ t.scope }}</td><td>{{ t.created }}</td><td>{{ t.who }}</td>
+        <td>{{ t.last_used or 'never' }}</td>
+        <td>{% if t.revoked %}revoked {{ t.revoked }}{% else %}<button data-revoke="{{ t.name }}">revoke</button>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No tokens yet.</td></tr>
+    {% endfor %}
+  </table></div>
+  <p class="muted">{% if who %}{{ who }}{% endif %}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  async function call(method, url, body) {
+    const r = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.status);
+    return j;
+  }
+  document.getElementById("make").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    try {
+      const j = await call("POST", "/api/v1/tokens", { name: f.get("name"), scope: f.get("scope") });
+      const box = document.getElementById("new");
+      box.style.display = "block";
+      box.textContent = "";
+      const p = document.createElement("div");
+      p.textContent = `Token ${j.name} (${j.scope}), shown this once. Copy it into your secret store now:`;
+      const code = document.createElement("code");
+      code.textContent = j.token;
+      box.append(p, code);
+    } catch (e) { msg.textContent = String(e.message || e); }
+  });
+  document.querySelectorAll("button[data-revoke]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm(`Revoke ${b.dataset.revoke}? Programs using it stop working.`)) return;
+    try { await call("DELETE", `/api/v1/tokens/${encodeURIComponent(b.dataset.revoke)}`); location.reload(); }
+    catch (e) { msg.textContent = String(e.message || e); }
+  }));
+</script>
+</body>
+</html>

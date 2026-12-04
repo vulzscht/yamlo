@@ -128,6 +128,19 @@ MIGRATIONS = [
         at TEXT NOT NULL
     );
     """,
+    # 5: agent tokens, stored as their sha256 only
+    """
+    CREATE TABLE tokens (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        sha256 TEXT NOT NULL UNIQUE,
+        scope TEXT NOT NULL CHECK (scope IN ('read', 'write')),
+        created TEXT NOT NULL,
+        who TEXT NOT NULL DEFAULT '',
+        last_used TEXT,
+        revoked TEXT
+    );
+    """,
 ]
 
 

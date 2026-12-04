@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import __version__, artist_task, db, library, queue, review_web, tasks
+from . import __version__, artist_task, db, library, queue, review_web, tasks, tokens
 from . import artists as _artists  # noqa: F401  (registers the scan kind)
 from . import picks as _picks  # noqa: F401  (registers the import-picks kind)
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
@@ -41,13 +41,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db.open_db(settings.app_db).close()  # migrate once, at start
 
     @app.middleware("http")
-    async def same_origin(request: Request, call_next):
+    async def guard(request: Request, call_next):
+        """Who makes the request, and whether it may.
+
+        - A bearer token (an agent): only on the API, never beside a
+          signed-in person's header, never for managing tokens; a `read`
+          token only reads. Who is `token:<name>`.
+        - Otherwise, with require_identity, the forward auth's user header.
+        - A write from a browser must come from this page (its Origin is this
+          host) or be JSON, so another site's form cannot act for a person.
+        """
+        path = request.url.path
+        if path == "/healthz":
+            return await call_next(request)
+        auth = request.headers.get("authorization", "")
+        person = request.headers.get("x-authentik-username", "")
+        if auth.lower().startswith("bearer "):
+            if person:
+                return refuse(403, "token-with-sso", "a token is for a program; a person signs in")
+            if not path.startswith("/api/") or path.startswith("/api/v1/tokens"):
+                return refuse(403, "token-not-here", "a token reaches the API, and never manages tokens")
+            c = db.connect(settings.app_db)
+            try:
+                row = tokens.check(c, auth[7:].strip())
+            finally:
+                c.close()
+            if row is None:
+                return refuse(401, "bad-token", "the token is not known or was revoked")
+            if row["scope"] != "write" and request.method not in ("GET", "HEAD", "OPTIONS"):
+                return refuse(403, "read-only-token", "this token only reads")
+            request.state.who = f"token:{row['name']}"
+            return await call_next(request)
+        if settings.require_identity and not person:
+            return refuse(401, "no-identity", "sign in, or send an agent token")
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             host = request.headers.get("host", "")
             json_body = request.headers.get("content-type", "").split(";")[0].strip() == "application/json"
             if (origin and urlsplit(origin).netloc != host) or (not origin and not json_body):
-                return JSONResponse({"detail": "refused: not from this page", "rule": "same-origin"}, status_code=403)
+                return refuse(403, "same-origin", "refused: not from this page")
         return await call_next(request)
 
     def conn():
@@ -212,6 +244,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- the review
     review_web.register(app, settings, status, who)
 
+    # ---- agent tokens: a person's session only (the guard keeps tokens out)
+
+    @app.get("/settings/tokens", response_class=HTMLResponse, include_in_schema=False)
+    def tokens_page(request: Request):
+        c = conn()
+        try:
+            rows = tokens.listing(c)
+        finally:
+            c.close()
+        return TEMPLATES.TemplateResponse(request, "tokens.html", {"tokens": rows, "who": who(request)})
+
+    @app.get("/api/v1/tokens")
+    def api_tokens() -> list[dict]:
+        c = conn()
+        try:
+            return tokens.listing(c)
+        finally:
+            c.close()
+
+    @app.post("/api/v1/tokens")
+    def api_token_create(body: TokenBody, request: Request):
+        c = conn()
+        try:
+            try:
+                token = tokens.create(c, body.name, body.scope, who=who(request))
+            except ValueError as e:
+                return refuse(422, "bad-token-request", str(e))
+            return {"name": body.name, "scope": body.scope, "token": token,
+                    "note": "shown once: keep it in a secret store"}  # fmt: skip
+        finally:
+            c.close()
+
+    @app.delete("/api/v1/tokens/{name}")
+    def api_token_revoke(name: str, request: Request):
+        c = conn()
+        try:
+            if not tokens.revoke(c, name, who=who(request)):
+                return refuse(404, "no-such-token", "no live token of that name")
+            return {"revoked": name}
+        finally:
+            c.close()
+
     return app
 
 
@@ -230,8 +304,18 @@ class LoopBody(BaseModel):
     on: bool
 
 
+class TokenBody(BaseModel):
+    name: str
+    scope: str = "read"
+
+
 def who(request: Request) -> str:
-    return request.headers.get("x-authentik-username", "")
+    """The person (forward auth's header) or the agent token (token:<name>)."""
+    return getattr(request.state, "who", "") or request.headers.get("x-authentik-username", "")
+
+
+def refuse(status: int, rule: str, detail: str) -> JSONResponse:
+    return JSONResponse({"detail": detail, "rule": rule}, status_code=status)
 
 
 def _age(ts: str) -> int | None:

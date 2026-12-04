@@ -52,6 +52,9 @@ worker` as the second container of the same pod.
 | `YAMLO_WORKER_STALE_SECONDS` | a worker silent this long is taken for dead; its task resumes elsewhere | `120` |
 | `YAMLO_DISCOGS_TOKEN` | a Discogs personal access token for identification; sent to `api.discogs.com` only. Without it Discogs is not asked | unset |
 | `YAMLO_HTTP_CACHE_DIR` | answers from MusicBrainz and Discogs, kept so a run again costs minutes; hundreds of MB over a large collection | `<data dir>/http-cache` |
+| `YAMLO_REQUIRE_IDENTITY` | every request must name who makes it: the forward auth's `X-authentik-username`, or an agent token. Turn it on wherever others can reach the app | off |
+
+**Agents** use the API with a token: a person makes one on `/settings/tokens` (scope `read` or `write`; shown once, kept as a hash) and the program sends `Authorization: Bearer <token>`. A token reaches only `/api/`, never manages tokens and never deletes; it is refused beside a forward-auth header, so serve the API to programs on a route whose proxy strips that header.
 
 `/api/v1/status` has the page's data as JSON; `/api/v1/openapi.json` is
 the API's description. `/healthz` answers without touching any database.
