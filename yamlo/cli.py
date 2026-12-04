@@ -1,4 +1,5 @@
-"""yamlo web | worker | migrate | task <kind> | fixtures <dir> | artist <folder> | import-tracker <dir>"""
+"""yamlo web | worker | migrate | task <kind> | fixtures <dir> | artist <folder> |
+import-tracker <dir> | import-review <dir>"""
 
 import argparse
 import json
@@ -34,6 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("import-tracker", help="an earlier tool's artist queue (tracker.tsv) into the database")
     i.add_argument("work_dir", help="the folder with tracker.tsv and a state folder per artist")
     i.add_argument("--apply", action="store_true", help="write; without it, only the counts")
+    r = sub.add_parser("import-review", help="an earlier tool's review state (review.json, picks) into the database")
+    r.add_argument("work_dir", help="the folder with review.json, picks-done.tsv and picks.tsv")
+    r.add_argument("--page-picks", help="a folder of the review page's pick documents (JSON)")
+    r.add_argument("--apply", action="store_true", help="write; without it, only the counts")
     t = sub.add_parser("task", help="queues a task")
     t.add_argument("kind", choices=sorted(tasks.KINDS))
     t.add_argument("--args", default="{}", help="JSON arguments")
@@ -64,6 +69,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "import-tracker":
         conn = db.open_db(settings.app_db)
         counts = artists.import_tracker(conn, args.work_dir, apply=args.apply, who="cli")
+        for k, v in counts.items():
+            print(f"{k}\t{v}")
+        print("written" if args.apply else "dry run: nothing written (--apply writes)")
+        return 0
+    if args.cmd == "import-review":
+        from . import review
+
+        conn = db.open_db(settings.app_db)
+        counts = review.import_review(conn, args.work_dir, args.page_picks, apply=args.apply, who="cli")
         for k, v in counts.items():
             print(f"{k}\t{v}")
         print("written" if args.apply else "dry run: nothing written (--apply writes)")

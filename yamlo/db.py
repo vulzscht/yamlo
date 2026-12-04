@@ -70,6 +70,53 @@ MIGRATIONS = [
         value TEXT NOT NULL
     );
     """,
+    # 3: the review: a card per album folder waiting for a decision, the
+    # releases it may be, the pick made for it, and what each import did
+    """
+    CREATE TABLE albums (
+        id TEXT PRIMARY KEY,
+        folder TEXT NOT NULL UNIQUE,
+        rel TEXT NOT NULL DEFAULT '',
+        artist_folder TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'waiting',
+        facts TEXT NOT NULL DEFAULT '{}',
+        verdict TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1,
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX albums_status ON albums (status, artist_folder);
+    CREATE INDEX albums_artist ON albums (artist_folder, rel);
+    CREATE TABLE candidates (
+        album_id TEXT NOT NULL REFERENCES albums (id),
+        source TEXT NOT NULL,
+        release_id TEXT NOT NULL,
+        rank INTEGER NOT NULL,
+        fields TEXT NOT NULL DEFAULT '{}',
+        evidence TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (album_id, source, release_id)
+    );
+    CREATE TABLE picks (
+        album_id TEXT PRIMARY KEY REFERENCES albums (id),
+        kind TEXT NOT NULL CHECK (kind IN ('release', 'discogs', 'bandcamp', 'manual', 'skip')),
+        value TEXT NOT NULL DEFAULT '',
+        auto INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL DEFAULT '',
+        who TEXT NOT NULL DEFAULT '',
+        at TEXT NOT NULL
+    );
+    CREATE TABLE results (
+        id INTEGER PRIMARY KEY,
+        album_id TEXT NOT NULL REFERENCES albums (id),
+        task_id INTEGER,
+        status TEXT NOT NULL,
+        value TEXT NOT NULL DEFAULT '',
+        files INTEGER,
+        detail TEXT NOT NULL DEFAULT '',
+        at TEXT NOT NULL
+    );
+    CREATE INDEX results_album ON results (album_id, id);
+    """,
 ]
 
 
