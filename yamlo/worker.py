@@ -26,6 +26,7 @@ from . import (
     db,
     tasks,
 )
+from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
 from .settings import Settings
 
 log = logging.getLogger("yamlo.worker")

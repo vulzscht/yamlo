@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from . import __version__, artist_task, db, library, queue, tasks
 from . import artists as _artists  # noqa: F401  (registers the scan kind)
+from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
 from .settings import Settings
 from .settings import load as load_settings
 
