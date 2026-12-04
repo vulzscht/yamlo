@@ -52,6 +52,10 @@ class Settings:
     # costs minutes, not hours; it grows to hundreds of MB over a large
     # collection: put it where that fits (default <data_dir>/http-cache)
     http_cache_dir: Path | None = None
+    # every request must say who makes it: a signed-in person (the header
+    # the reverse proxy's forward auth sets) or an agent token. Off for a
+    # local run; on wherever the app is reachable by others
+    require_identity: bool = False
     # folders at the collection's root that are not artists (shell patterns;
     # names starting with "." or "@" and yamlo's own folders always are)
     root_skip: tuple[str, ...] = ()
@@ -107,5 +111,6 @@ def load() -> Settings:
         user_agent=os.environ.get("YAMLO_USER_AGENT", "").strip() or Settings.user_agent,
         discogs_token=os.environ.get("YAMLO_DISCOGS_TOKEN", "").strip(),
         http_cache_dir=_path("YAMLO_HTTP_CACHE_DIR"),
+        require_identity=os.environ.get("YAMLO_REQUIRE_IDENTITY", "").strip().lower() in ("1", "true", "yes", "on"),
         root_skip=tuple(p.strip() for p in os.environ.get("YAMLO_ROOT_SKIP", "").split(",") if p.strip()),
     )
