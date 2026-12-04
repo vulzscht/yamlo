@@ -129,6 +129,8 @@ def test_the_fixture_artist_through_the_worker(tmp_path):
     # the truncated FLAC stops it at decode
     assert w.run_once() == "stopped"
     assert artist_row(w, "Fixture Artist")["status"] == "stopped:decode"
+    note = tasks.get(w.conn, tid)["note"]
+    assert note.startswith("decode: ") and not note.startswith("decode: decode:"), note
     assert lock_holder(str(tmp_path / "work")) == ""
     # a person deals with it and resumes the task: it goes on at decode
     shutil.rmtree(artist / "2005 - Damaged Twins")

@@ -55,6 +55,12 @@ def _holder(run: tasks.Run) -> str:
     return f"task:{run.id}"
 
 
+def _why(step: str, e: Exception) -> str:
+    """A stop's note, named by its step once (most stops name it already)."""
+    msg = str(e)
+    return msg if msg.startswith(f"{step}:") else f"{step}: {msg}"
+
+
 def setup(run: tasks.Run, first: str) -> None:
     s, artist = run.settings, run.args["artist"]
     opts = options(run.args)
@@ -79,7 +85,7 @@ def setup(run: tasks.Run, first: str) -> None:
         raise tasks.Stopped(str(e)) from None
     except Stop as e:
         p.stopped(start, e)
-        raise tasks.Stopped(f"{start}: {e}") from None
+        raise tasks.Stopped(_why(start, e)) from None
 
 
 def _step(name: str):
@@ -91,7 +97,7 @@ def _step(name: str):
             note = p.run_step(name)
         except Stop as e:
             p.stopped(name, e)
-            raise tasks.Stopped(f"{name}: {e}") from None
+            raise tasks.Stopped(_why(name, e)) from None
         return {"note": note} if note else {}
 
     return fn
