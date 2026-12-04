@@ -2,6 +2,7 @@
 built in: paths, addresses and limits come from the deployment."""
 
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,8 @@ class Settings:
     # no writing step starts, and a running one stops between steps, below
     # this much free space on the collection's volume
     min_free_bytes: int = TB
+    # scratch space for splitting and converting (local disk is fastest)
+    scratch_dir: Path = Path(tempfile.gettempdir())
     # parallel decodes and hashes
     workers: int = 4
     # sent to MusicBrainz, Discogs and the rest; they ask for a contact
@@ -70,6 +73,7 @@ def load() -> Settings:
         beets_dir=_path("YAMLO_BEETS_DIR"),
         torrents_dir=_path("YAMLO_TORRENTS_DIR"),
         min_free_bytes=int(float(os.environ.get("YAMLO_MIN_FREE_BYTES", str(TB)))),
+        scratch_dir=_path("YAMLO_SCRATCH_DIR") or Path(tempfile.gettempdir()),
         workers=int(os.environ.get("YAMLO_WORKERS", "4")),
         user_agent=os.environ.get("YAMLO_USER_AGENT", "").strip() or Settings.user_agent,
     )

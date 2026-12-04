@@ -285,3 +285,127 @@ def torrents(roots: list[str], store: str) -> Counter:
                         w.writerow([now(), h, f, name, "", "", "", p])
                         counts["copied, no album"] += 1
     return counts
+
+
+def park(units: list[str], src: str, share_root: str, inbox: str, log_path: str, apply: bool = True) -> Counter:
+    """What the tagger did not take moves to <inbox>/<its path under the
+    share root>, so the artist folder empties; a .torrent goes with it when
+    its content (the folder it names, beside it) is or holds such an album,
+    so a torrent keeps its place beside its content. A destination that
+    exists already is refused before anything moves. Each move is a row of
+    log_path ("album" / "torrent", from, to)."""
+    moves = [("album", u) for u in units]
+    unit_set = set(units)
+    for dp, _, fns in os.walk(src):
+        for f in fns:
+            if not f.lower().endswith(".torrent"):
+                continue
+            p = os.path.join(dp, f)
+            t = read_torrent(p)
+            content = os.path.join(dp, t[1]) if t and t[1] else dp
+            if any(u == content or u.startswith(content + os.sep) for u in unit_set) and not any(
+                p.startswith(u + os.sep) for u in unit_set
+            ):
+                moves.append(("torrent", p))
+    plan = [(k, p, os.path.join(inbox, os.path.relpath(p, share_root))) for k, p in moves]
+    there = [d for _, _, d in plan if os.path.exists(d)]
+    if there:
+        raise FileExistsError(f"park: {len(there)} destinations exist already, e.g. {there[0]}")
+    counts: Counter = Counter()
+    with open(log_path, "a", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t")
+        for kind, p, dst in plan:
+            if apply:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                os.rename(p, dst)
+            w.writerow([now(), kind if apply else f"would park {kind}", p, dst])
+            counts[kind] += 1
+    return counts
+
+
+CLUTTER_FILES = {".ds_store", "thumbs.db", "desktop.ini"}
+CLUTTER_DIRS = {"@eaDir"}
+
+
+def clutter(name: str) -> bool:
+    return name.lower() in CLUTTER_FILES or name.startswith("._") or "@syno" in name
+
+
+def has_audio(path: str) -> bool:
+    for _, dns, fns in os.walk(path):
+        dns[:] = [d for d in dns if d not in CLUTTER_DIRS]
+        if any(ext_of(n) in AUDIO_EXTS and not junk_name(n) for n in fns):
+            return True
+    return False
+
+
+def tidy(roots: list[str], store: str, out_dir: str, apply: bool = True, delete_torrents: bool = False) -> Counter:
+    """Empty folders and left-over .torrent files under the roots.
+
+    empty    a folder whose files are all OS clutter, and whose subfolders
+             are empty too, goes, clutter and all (the roots themselves
+             stay). There is nothing in them, so `apply` does this.
+             tidy-empty.tsv lists each.
+    torrent  a .torrent whose copy is in the store (<infohash>.torrent) is
+             redundant, unless its content (the folder it names, beside it)
+             still holds audio, or it lies in a folder that does: the
+             tagger links a torrent to an album by where it lies, so it
+             stays until that album is imported. tidy-torrents.tsv lists
+             each; they are deleted only with `delete_torrents`, which a
+             person runs.
+    """
+    removed, rows = [], []
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        # bottom-up, so a folder emptied by removing its children goes too
+        for dp, _, fns in os.walk(root, topdown=False):
+            for f in fns:
+                if not f.lower().endswith(".torrent"):
+                    continue
+                p = os.path.join(dp, f)
+                t = read_torrent(p)
+                if not t:
+                    rows.append(["unreadable", p, "", ""])
+                    continue
+                h, name, _ = t
+                stored = os.path.join(store, f"{h}.torrent")
+                content = os.path.join(dp, name) if name else dp
+                if not os.path.exists(stored) or (read_torrent(stored) or [None])[0] != h:
+                    rows.append(["not-in-store", p, h, name])
+                elif (os.path.isdir(content) and has_audio(content)) or (not os.path.exists(content) and has_audio(dp)):
+                    rows.append(["content-waits", p, h, name])
+                else:
+                    rows.append(["redundant", p, h, name])
+            if dp == root:
+                continue
+            try:
+                entries = os.listdir(dp)
+            except OSError:
+                continue
+            if all(
+                (e in CLUTTER_DIRS and os.path.isdir(os.path.join(dp, e)))
+                or (clutter(e) and os.path.isfile(os.path.join(dp, e)))
+                for e in entries
+            ):
+                if apply:
+                    for e in entries:
+                        q = os.path.join(dp, e)
+                        shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
+                    os.rmdir(dp)
+                removed.append([dp, " ".join(sorted(entries))])
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "tidy-empty.tsv"), "a", encoding="utf-8", newline="") as fh:
+        csv.writer(fh, delimiter="\t").writerows([[now(), "removed" if apply else "would remove", *r] for r in removed])
+    if delete_torrents:
+        for r in rows:
+            if r[0] == "redundant" and os.path.exists(r[1]):
+                os.remove(r[1])
+                r[0] = "deleted"
+    with open(os.path.join(out_dir, "tidy-torrents.tsv"), "w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t")
+        w.writerow(["status", "path", "infohash", "content"])
+        w.writerows(sorted(rows))
+    counts = Counter(r[0] for r in rows)
+    counts["empty folders" if apply else "empty folders, would remove"] = len(removed)
+    return counts
