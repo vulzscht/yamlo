@@ -56,6 +56,8 @@ BATCH = 10
 class Stop(Exception):
     """A step failed: the run ends here, the status says why."""
 
+    step = ""
+
 
 class SpaceStop(Stop):
     """Under the free-space floor: nothing more runs until space is freed."""
@@ -153,15 +155,20 @@ class Pipeline:
         if self._beets is None:
             from .beets import Beets
 
-            missing = [n for n in ("beets_dir", "library_dir") if not getattr(self.s, n)]
+            # yamlo's own config dir, with beets' database named apart; or
+            # one directory holding both
+            own = self.s.beets_config_dir
+            need = ("beets_config_dir", "beets_library", "library_dir") if own else ("beets_dir", "library_dir")
+            missing = [n for n in need if not getattr(self.s, n)]
             if missing:
                 raise Stop(f"settings missing for the import: {', '.join(missing)}")
             self._beets = Beets(
-                str(self.s.beets_dir),
+                str(own or self.s.beets_dir),
                 str(self.s.library_dir),
                 music_root=self.share,
                 torrents_dir=str(self.s.torrents_dir or ""),
                 plugins=self.opts.plugins,
+                library_db=str(self.s.beets_library) if own else "",
             )
         return self._beets
 
@@ -428,33 +435,63 @@ class Pipeline:
         has the details). In a plan, every step runs and the stops are
         listed."""
         start = self.opts.start
+        try:
+            self.begin(start)
+            for step in STEPS[STEPS.index(start) :]:
+                self.run_step(step)
+        except Stop as e:
+            return self.stopped(e.step, e)
+        return self.finish()
+
+    def begin(self, start: str, resume: bool = False) -> None:
+        """Before the first step of a run: the folder is there, its layout
+        is one the import can take, and the volume has room. resume: the
+        notes and stops of the steps already run are kept."""
         if start not in STEPS:
             raise SystemExit(f"no step {start}: one of {', '.join(STEPS)}")
         self.say(f"{'plan' if self.opts.plan else 'run'}: {self.artist}, from {start}")
         if not os.path.isdir(self.src):
             raise SystemExit(f"no folder {self.src}")
-        self.status(status=f"running:{start}", started=now(), note="")
+        if resume:
+            st = self.read_status()
+            self.notes, self.stops = list(st.get("notes", [])), list(st.get("stops", []))
+            self.status(status=f"running:{start}")
+        else:
+            self.status(status=f"running:{start}", started=now(), note="", notes=[], stops=[])
         try:
             self.preflight()
             self.space()
         except Stop as e:
-            if not self.opts.plan:
-                return self.stopped(start, e)
-            self.stops.append(f"{start}: {e}")
-        for step in STEPS[STEPS.index(start) :]:
-            self.status(status=f"running:{step}")
-            t0 = time.time()
-            try:
-                res = getattr(self, f"step_{step}")()
-                if isinstance(res, str) and res:
-                    self.notes.append(res)
-                self.say(f"== {step} done in {time.time() - t0:.0f}s")
-                self.space()
-            except Stop as e:
-                if not self.opts.plan:
-                    return self.stopped(step, e)
-                self.say(f"WOULD STOP at {step}: {e}")
-                self.stops.append(f"{step}: {e}")
+            self._stop(start, e)
+
+    def run_step(self, step: str) -> str:
+        """One step; its note (or ""). A stop raises `Stop` with .step set,
+        except in a plan, where it is listed and the plan goes on."""
+        self.status(status=f"running:{step}")
+        t0 = time.time()
+        try:
+            res = getattr(self, f"step_{step}")()
+            note = res if isinstance(res, str) else ""
+            if note:
+                self.notes.append(note)
+            self.say(f"== {step} done in {time.time() - t0:.0f}s")
+            self.space()
+        except Stop as e:
+            self._stop(step, e)
+            return ""
+        finally:
+            self.status(notes=self.notes, stops=self.stops)
+        return note
+
+    def _stop(self, step: str, e: Stop) -> None:
+        if not self.opts.plan:
+            e.step = step
+            raise e
+        self.say(f"WOULD STOP at {step}: {e}")
+        self.stops.append(f"{step}: {e}")
+
+    def finish(self) -> str:
+        """After the last step: "ok", "planned" or "would stop:<step>"."""
         left = sum(audio_count(d) for d, _, _ in os.walk(self.src)) if os.path.isdir(self.src) else 0
         if left and not self.opts.plan:
             self.notes.append(f"{left} audio files still in the folder")
@@ -462,10 +499,25 @@ class Pipeline:
             status = "would stop:" + self.stops[0].split(":")[0]
         else:
             status = "planned" if self.opts.plan else "ok"
-        self.status(status=status, note="; ".join(self.notes), stops=self.stops)
+        self.status(status=status, note="; ".join(self.notes), notes=self.notes, stops=self.stops)
         self.say(f"{self.artist}: {status}" + (f"; {'; '.join(self.notes)}" if self.notes else ""))
         self.log.close()
         return status
+
+    def read_status(self) -> dict:
+        path = os.path.join(self.out, "status.json")
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def parked(self) -> int:
+        """Albums this artist has in the inbox (parked.tsv)."""
+        path = os.path.join(self.out, "parked.tsv")
+        if not os.path.exists(path):
+            return 0
+        with open(path, encoding="utf-8") as fh:
+            return sum(1 for r in csv.reader(fh, delimiter="\t") if len(r) > 1 and r[1] == "album")
 
     def stopped(self, step: str, e: Stop) -> str:
         self.say(f"STOPPED at {step}: {e}")
@@ -474,28 +526,45 @@ class Pipeline:
         return f"stopped:{step}"
 
 
-def lock(work_dir: str, artist: str, steal: bool = False) -> str:
-    """One artist at a time: a lock file naming who holds it."""
+class Locked(Exception):  # noqa: N818
+    """Another run holds the lock; the message names it."""
+
+
+def lock(work_dir: str, artist: str, steal: bool = False, holder: str = "") -> str:
+    """One artist at a time: a lock file naming who holds it (artist, holder,
+    time). A holder that finds its own name in the lock takes it over: a
+    task resumed after a restart."""
     os.makedirs(work_dir, exist_ok=True)
     path = os.path.join(work_dir, "lock")
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        with open(path, encoding="utf-8") as fh:
-            held = fh.read().strip()
-        if not steal:
-            raise SystemExit(f"locked by: {held}; if that run is gone, steal the lock") from None
+        held = lock_holder(work_dir)
+        if not steal and not (holder and held.split("\t")[1:2] == [holder]):
+            raise Locked(f"locked by: {held}; if that run is gone, steal the lock") from None
         fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
-    os.write(fd, f"{artist}\t{os.environ.get('HOSTNAME', '?')}\t{now()}\n".encode())
+    os.write(fd, f"{artist}\t{holder or os.environ.get('HOSTNAME', '?')}\t{now()}\n".encode())
     os.close(fd)
     return path
+
+
+def lock_holder(work_dir: str) -> str:
+    """What the lock file says ("" when there is none)."""
+    try:
+        with open(os.path.join(work_dir, "lock"), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except FileNotFoundError:
+        return ""
 
 
 def run_artist(settings, folder: str, opts: Options, out: str | None = None, say=print, lookups=None) -> str:
     p = Pipeline(settings, folder, opts, out, say, lookups)
     if opts.plan:
         return p.go()
-    lk = lock(os.path.dirname(p.out), p.artist, opts.steal_lock)
+    try:
+        lk = lock(os.path.dirname(p.out), p.artist, opts.steal_lock)
+    except Locked as e:
+        raise SystemExit(str(e)) from None
     try:
         return p.go()
     finally:

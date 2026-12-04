@@ -115,10 +115,12 @@ class Beets:
     torrents_dir: str = ""
     plugins: list[str] | None = None
     env: dict[str, str] = field(default_factory=dict)
+    # beets' database; by default config_dir/library.db
+    library_db: str = ""
 
     def __post_init__(self) -> None:
         os.makedirs(self.config_dir, exist_ok=True)
-        self.library_db = os.path.join(self.config_dir, "library.db")
+        self.library_db = self.library_db or os.path.join(self.config_dir, "library.db")
         cfg = base_config(self.library_dir, self.library_db, self.music_root, self.torrents_dir, self.plugins)
         self._write("config.yaml", cfg)
         for name, overlay in OVERLAYS.items():

@@ -35,6 +35,10 @@ class Settings:
     inbox_dir: Path | None = None
     # beets' configuration directory (config.yaml, library.db)
     beets_dir: Path | None = None
+    # where yamlo writes its own beets config.yaml and overlays, when beets'
+    # directory holds another tool's config: library.db is then the one
+    # beets_library names
+    beets_config_dir: Path | None = None
     # where .torrent files are kept, by infohash
     torrents_dir: Path | None = None
     # no writing step starts, and a running one stops between steps, below
@@ -85,6 +89,7 @@ def load() -> Settings:
         library_dir=_path("YAMLO_LIBRARY_DIR"),
         inbox_dir=_path("YAMLO_INBOX_DIR"),
         beets_dir=_path("YAMLO_BEETS_DIR"),
+        beets_config_dir=_path("YAMLO_BEETS_CONFIG_DIR"),
         torrents_dir=_path("YAMLO_TORRENTS_DIR"),
         min_free_bytes=int(float(os.environ.get("YAMLO_MIN_FREE_BYTES", str(TB)))),
         scratch_dir=_path("YAMLO_SCRATCH_DIR") or Path(tempfile.gettempdir()),

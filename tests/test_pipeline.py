@@ -12,7 +12,7 @@ from test_beets import OFFLINE, make_torrent
 
 from yamlo import fixtures
 from yamlo import library_files as lf
-from yamlo.pipeline import Options, Pipeline, lock, run_artist
+from yamlo.pipeline import Locked, Options, Pipeline, lock, run_artist
 from yamlo.settings import Settings
 
 TOOLS = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "flac", "wavpack", "wvunpack", "beet"))
@@ -112,7 +112,7 @@ def test_space_floor_stops_before_anything(tmp_path):
 
 def test_lock_is_held_and_can_be_stolen(tmp_path):
     p = lock(str(tmp_path), "A")
-    with pytest.raises(SystemExit):
+    with pytest.raises(Locked):
         lock(str(tmp_path), "B")
     assert lock(str(tmp_path), "B", steal=True) == p
     assert open(p).read().startswith("B\t")

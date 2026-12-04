@@ -7,6 +7,9 @@
   the task stays `running` with this worker's name, and the next worker
   takes it over once the heartbeat is stale, or at once on its own start
   when the name is its own.
+- A person's stop request ends the task between steps, as `stopped`.
+- With the loop on (app setting `loop`), an idle worker queues the
+  smallest queued artist.
 """
 
 import json
@@ -17,7 +20,11 @@ import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 
-from . import db, tasks
+from . import (
+    artist_task,  # noqa: F401  (registers the artist kind)
+    db,
+    tasks,
+)
 from .settings import Settings
 
 log = logging.getLogger("yamlo.worker")
@@ -71,43 +78,88 @@ class Worker:
         return self.conn.execute("SELECT * FROM tasks WHERE id = ?", (row["id"],)).fetchone()
 
     def run_task(self, task: sqlite3.Row) -> str:
-        steps = tasks.KINDS.get(task["kind"])
-        if steps is None:
+        k = tasks.KINDS.get(task["kind"])
+        if k is None:
             self._finish(task["id"], "failed", error=f"unknown task kind: {task['kind']}")
             return "failed"
-        args = json.loads(task["args"] or "{}")
+        run = tasks.Run(self.conn, task, json.loads(task["args"] or "{}"), self.settings)
         done = tasks.done_steps(self.conn, task["id"])
-        for name, fn in steps:
-            if name in done:
-                continue
-            if self.stop.is_set():
-                log.info("task %d: stopping before step %s", task["id"], name)
-                return "interrupted"
-            self.conn.execute("UPDATE tasks SET step = ?, updated = ? WHERE id = ?", (name, db.now(), task["id"]))
+        todo = [(n, fn) for n, fn in k.steps if n not in done]
+        outcome, step, note = "done", "", ""
+        try:
+            if todo and k.setup:
+                step = todo[0][0]
+                k.setup(run, step)
+            for name, fn in todo:
+                step = name
+                if self.stop.is_set():
+                    log.info("task %d: stopping before step %s", task["id"], name)
+                    outcome = "interrupted"
+                    break
+                row = self.conn.execute("SELECT stop_requested FROM tasks WHERE id = ?", (task["id"],)).fetchone()
+                if row["stop_requested"]:
+                    outcome, note = "stopped", f"stop requested; next step: {name}"
+                    break
+                self.conn.execute("UPDATE tasks SET step = ?, updated = ? WHERE id = ?", (name, db.now(), task["id"]))
+                result = fn(run) or {}
+                self.conn.execute(
+                    "INSERT INTO task_steps (task_id, step, result, finished) VALUES (?, ?, ?, ?)",
+                    (task["id"], name, json.dumps(result, ensure_ascii=False), db.now()),
+                )
+                self.heartbeat()
+        except tasks.Stopped as e:
+            outcome, note = "stopped", str(e)[:1000]
+        except Exception as e:  # noqa: BLE001  (the step fails, the worker goes on)
+            outcome, note = "failed", f"{step}: {type(e).__name__}"
+            log.warning("task %d: step %s failed: %s", task["id"], step, type(e).__name__)
+        if k.teardown:
             try:
-                result = fn(self.conn, task, args)
-            except Exception as e:  # noqa: BLE001  (the step fails, the worker goes on)
-                self._finish(task["id"], "failed", error=f"{name}: {type(e).__name__}")
-                log.warning("task %d: step %s failed: %s", task["id"], name, type(e).__name__)
-                return "failed"
-            self.conn.execute(
-                "INSERT INTO task_steps (task_id, step, result, finished) VALUES (?, ?, ?, ?)",
-                (task["id"], name, json.dumps(result), db.now()),
-            )
-            self.heartbeat()
-        self._finish(task["id"], "done")
-        return "done"
+                k.teardown(run, outcome, step, note)
+            except Exception as e:  # noqa: BLE001
+                log.warning("task %d: teardown failed: %s", task["id"], type(e).__name__)
+        if outcome == "interrupted":
+            return outcome
+        if outcome == "failed":
+            self._finish(task["id"], "failed", error=note)
+        else:
+            self._finish(task["id"], outcome, note=note)
+        if outcome == "stopped":
+            log.info("task %d: stopped at %s: %s", task["id"], step, note[:200])
+        return outcome
 
-    def _finish(self, task_id: int, state: str, error: str | None = None) -> None:
+    def _finish(self, task_id: int, state: str, error: str | None = None, note: str = "") -> None:
         self.conn.execute(
-            "UPDATE tasks SET state = ?, error = ?, worker = NULL, updated = ? WHERE id = ?",
-            (state, error, db.now(), task_id),
+            "UPDATE tasks SET state = ?, error = ?, note = ?, stop_requested = 0, worker = NULL, updated = ?"
+            " WHERE id = ?",
+            (state, error, note, db.now(), task_id),
         )
+
+    def next_artist(self) -> int | None:
+        """With the loop on: the smallest queued artist with no open task
+        becomes an artist task (the old `artist --all`)."""
+        if tasks.setting(self.conn, "loop", "off") != "on":
+            return None
+        busy = self.conn.execute(
+            "SELECT 1 FROM tasks WHERE kind = 'artist' AND state IN ('queued', 'running') LIMIT 1"
+        ).fetchone()
+        if busy:
+            return None
+        row = self.conn.execute(
+            """SELECT name FROM artists WHERE status = 'queued' AND name NOT IN (
+                   SELECT json_extract(args, '$.artist') FROM tasks
+                   WHERE kind = 'artist' AND state IN ('queued', 'running', 'stopped', 'failed'))
+               ORDER BY size_bytes IS NULL, size_bytes, name LIMIT 1"""
+        ).fetchone()
+        if row is None:
+            return None
+        return tasks.enqueue(self.conn, "artist", {"artist": row["name"]}, who="loop")
 
     def run_once(self) -> str | None:
         self.heartbeat()
         self.recover()
         task = self.claim()
+        if task is None and self.next_artist() is not None:
+            task = self.claim()
         if task is None:
             return None
         return self.run_task(task)

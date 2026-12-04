@@ -22,7 +22,7 @@ def test_resumes_after_a_crash(settings):
     calls = []
 
     def step(name):
-        def fn(conn, task, args):
+        def fn(run):
             calls.append(name)
             return {}
 
@@ -34,7 +34,7 @@ def test_resumes_after_a_crash(settings):
     dead.heartbeat()
     task = dead.claim()
     # the first step ran and was committed, then the pod was killed
-    tasks.KINDS["probe"][0][1](dead.conn, task, {})
+    tasks.KINDS["probe"].steps[0][1](tasks.Run(dead.conn, task, {}))
     dead.conn.execute(
         "INSERT INTO task_steps (task_id, step, result, finished) VALUES (?, 'one', '{}', ?)", (tid, db.now())
     )
@@ -57,7 +57,7 @@ def test_a_live_workers_task_is_left_alone(settings):
 
 
 def test_failed_step_names_only_the_type(settings):
-    def boom(conn, task, args):
+    def boom(run):
         raise RuntimeError("secret value in the message")
 
     tasks.kind("boom", [("only", boom)])
@@ -77,9 +77,9 @@ def test_unknown_kind_is_refused(settings):
 def test_args_round_trip(settings):
     seen = {}
 
-    def keep(conn, task, args):
-        seen.update(args)
-        return {"n": args["n"]}
+    def keep(run):
+        seen.update(run.args)
+        return {"n": run.args["n"]}
 
     tasks.kind("keep", [("k", keep)])
     w = Worker(settings, name="w")
@@ -100,3 +100,80 @@ def test_sigterm_handler(settings, monkeypatch):
     w.run_forever()
     installed[signal.SIGTERM](signal.SIGTERM, None)
     assert w.stop.is_set()
+
+
+def test_a_stop_is_not_a_failure_and_resumes_at_its_step(settings):
+    calls = []
+
+    def one(run):
+        calls.append("one")
+
+    def two(run):
+        calls.append("two")
+        if not run.args.get("ok"):
+            raise tasks.Stopped("two: look at this")
+
+    tasks.kind("stops", [("one", one), ("two", two), ("three", lambda run: calls.append("three"))])
+    w = Worker(settings, name="w")
+    tid = tasks.enqueue(w.conn, "stops", who="alice")
+    assert w.run_once() == "stopped"
+    t = tasks.get(w.conn, tid)
+    assert (t["state"], t["step"], t["note"], t["error"]) == ("stopped", "two", "two: look at this", None)
+    assert tasks.resume(w.conn, tid, who="bob", args={"ok": True})
+    calls.clear()
+    assert w.run_once() == "done"
+    assert calls == ["two", "three"]
+    kinds = [r["kind"] for r in w.conn.execute("SELECT kind FROM events WHERE task_id = ? ORDER BY id", (tid,))]
+    assert kinds == ["queued", "resumed"]
+
+
+def test_resume_can_skip_the_step_a_person_accepted(settings):
+    calls = []
+
+    def a(run):
+        raise tasks.Stopped("a")
+
+    tasks.kind("skip", [("a", a), ("b", lambda run: calls.append("b"))])
+    w = Worker(settings, name="w")
+    tid = tasks.enqueue(w.conn, "skip")
+    assert w.run_once() == "stopped"
+    assert tasks.resume(w.conn, tid, who="bob", skip="a")
+    assert w.run_once() == "done"
+    assert calls == ["b"]
+    result = w.conn.execute("SELECT result FROM task_steps WHERE task_id = ? AND step = 'a'", (tid,)).fetchone()[0]
+    assert json.loads(result)["skipped_by"] == "bob"
+
+
+def test_stop_request_ends_the_task_between_steps(settings):
+    calls = []
+    w = Worker(settings, name="w")
+
+    def first(run):
+        calls.append("first")
+        tasks.request_stop(run.conn, run.id, who="alice")
+
+    tasks.kind("long", [("first", first), ("second", lambda run: calls.append("second"))])
+    tid = tasks.enqueue(w.conn, "long")
+    assert w.run_once() == "stopped"
+    assert calls == ["first"]
+    t = tasks.get(w.conn, tid)
+    assert t["note"] == "stop requested; next step: second" and t["stop_requested"] == 0
+
+
+def test_a_queued_task_stops_at_once(settings):
+    w = Worker(settings, name="w")
+    tid = tasks.enqueue(w.conn, "noop")
+    assert tasks.request_stop(w.conn, tid, who="alice")
+    assert tasks.get(w.conn, tid)["state"] == "stopped"
+    assert w.run_once() is None
+
+
+def test_setup_and_teardown_see_the_outcome(settings):
+    seen = []
+    tasks.kind("hooks", [("a", lambda run: run.ctx.update(a=1)), ("b", lambda run: None)],
+               setup=lambda run, first: seen.append(("setup", first)),
+               teardown=lambda run, outcome, step, note: seen.append((outcome, step, run.ctx.get("a"))))  # fmt: skip
+    w = Worker(settings, name="w")
+    tasks.enqueue(w.conn, "hooks")
+    assert w.run_once() == "done"
+    assert seen == [("setup", "a"), ("done", "b", 1)]

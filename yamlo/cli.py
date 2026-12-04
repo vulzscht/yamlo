@@ -5,7 +5,11 @@ import json
 import logging
 import sys
 
-from . import db, tasks
+from . import (
+    artist_task,  # noqa: F401  (registers the artist kind)
+    db,
+    tasks,
+)
 from .settings import load
 
 
