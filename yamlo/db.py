@@ -36,6 +36,40 @@ MIGRATIONS = [
         seen TEXT NOT NULL
     );
     """,
+    # 2: the artist queue, who asked for a task, a stop between steps, and
+    # one row per action a person or the worker took
+    """
+    CREATE TABLE artists (
+        name TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'queued',
+        audio_files INTEGER,
+        size_bytes INTEGER,
+        images INTEGER,
+        note TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'scan',
+        source_row TEXT NOT NULL DEFAULT '{}',
+        task_id INTEGER REFERENCES tasks (id),
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX artists_status ON artists (status, size_bytes);
+    ALTER TABLE tasks ADD COLUMN who TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tasks ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY,
+        ts TEXT NOT NULL,
+        who TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL,
+        task_id INTEGER,
+        artist TEXT,
+        detail TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX events_artist ON events (artist, id);
+    CREATE TABLE app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    """,
 ]
 
 

@@ -1,0 +1,154 @@
+"""The artist task: one artist folder through the pipeline, one task step per
+pipeline step (decode ... tidy), then `finish`. The worker commits each
+step, so a restart resumes at the next one, as `yamlo artist --from` does
+by hand.
+
+Arguments: artist (the folder's name under the music root), and the
+pipeline's options: accept_decode, as_is, sets, plugins, identify, plan.
+
+- The task takes the work dir's lock with its own id as the holder, so the
+  same task takes it back after a restart, and no other run (another task,
+  or `yamlo artist` by hand, or the older scripts sharing the lock file)
+  runs beside it. It gives the lock back when it ends or stops.
+- A pipeline stop (a file that does not decode, a failed check, the space
+  floor) stops the task at that step; the artist's status says
+  `stopped:<step>` and the note says why. `tasks.resume` puts it back.
+- A plan (plan=True) writes under <data_dir>/plans/<artist>, takes no lock
+  and leaves the artist's status alone.
+
+The artist's status after a run: `imported` when every album went into the
+library, `parked` when some wait in the inbox for a person.
+"""
+
+import json
+import logging
+import os
+
+from . import db, tasks
+from .pipeline import STEPS, Locked, Options, Pipeline, Stop, lock, lock_holder
+
+log = logging.getLogger("yamlo.artist")
+
+
+def set_artist(conn, name: str, status: str, note: str | None = None, task_id: int | None = None) -> None:
+    conn.execute(
+        """INSERT INTO artists (name, status, note, task_id, updated) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (name) DO UPDATE SET status = excluded.status,
+               note = COALESCE(?, artists.note), task_id = COALESCE(excluded.task_id, artists.task_id),
+               updated = excluded.updated""",
+        (name, status, note or "", task_id, db.now(), note),
+    )
+
+
+def options(args: dict) -> Options:
+    return Options(
+        plan=bool(args.get("plan")),
+        accept_decode=bool(args.get("accept_decode")),
+        as_is=bool(args.get("as_is")),
+        sets=dict(args.get("sets") or {}),
+        plugins=args.get("plugins"),
+        identify=args.get("identify", True),
+    )
+
+
+def _holder(run: tasks.Run) -> str:
+    return f"task:{run.id}"
+
+
+def setup(run: tasks.Run, first: str) -> None:
+    s, artist = run.settings, run.args["artist"]
+    opts = options(run.args)
+    out = os.path.join(str(s.data_dir), "plans", artist) if opts.plan else None
+    if not opts.plan:
+        work = str(s.work_dir) if s.work_dir else os.path.join(str(s.music_root), "_yamlo")
+        try:
+            run.ctx["lock"] = lock(work, artist, holder=_holder(run))
+        except Locked as e:
+            raise tasks.Stopped(str(e)) from None
+    try:
+        p = Pipeline(s, artist, opts, out, say=lambda m: log.info("%s", m))
+    except SystemExit as e:  # a plan's output under the music root, ...
+        raise tasks.Stopped(str(e)) from None
+    run.ctx["p"] = p
+    if not opts.plan:
+        set_artist(run.conn, artist, f"running:{first}", "", run.id)
+    start = first if first in STEPS else STEPS[-1]
+    try:
+        p.begin(start, resume=bool(tasks.done_steps(run.conn, run.id)))
+    except SystemExit as e:  # no such folder
+        raise tasks.Stopped(str(e)) from None
+    except Stop as e:
+        p.stopped(start, e)
+        raise tasks.Stopped(f"{start}: {e}") from None
+
+
+def _step(name: str):
+    def fn(run: tasks.Run) -> dict:
+        p = run.ctx["p"]
+        if not p.opts.plan:
+            set_artist(run.conn, p.artist, f"running:{name}")
+        try:
+            note = p.run_step(name)
+        except Stop as e:
+            p.stopped(name, e)
+            raise tasks.Stopped(f"{name}: {e}") from None
+        return {"note": note} if note else {}
+
+    return fn
+
+
+def finish(run: tasks.Run) -> dict:
+    p = run.ctx["p"]
+    status = p.finish()
+    st = p.read_status()
+    if p.opts.plan:
+        return {"status": status, "stops": st.get("stops", [])}
+    parked = p.parked()
+    set_artist(run.conn, p.artist, "parked" if parked else "imported", st.get("note", ""))
+    return {"status": status, "parked": parked, "note": st.get("note", "")}
+
+
+def teardown(run: tasks.Run, outcome: str, step: str, note: str) -> None:
+    p = run.ctx.get("p")
+    if p is not None and not p.log.closed:
+        if outcome in ("stopped", "failed"):
+            p.say(f"{outcome.upper()} at {step}: {note}")
+            p.status(status=f"{outcome}:{step}", note=note[:300])
+        p.log.close()
+    if outcome == "interrupted":
+        return  # still running: the next worker takes it over, lock and all
+    lk = run.ctx.get("lock")
+    if lk and lock_holder(os.path.dirname(lk)).split("\t")[1:2] == [_holder(run)]:
+        os.unlink(lk)
+    if p is not None and not p.opts.plan and outcome in ("stopped", "failed"):
+        set_artist(run.conn, p.artist, f"{outcome}:{step}", note[:1000])
+
+
+tasks.kind("artist", [(s, _step(s)) for s in STEPS] + [("finish", finish)], setup=setup, teardown=teardown)
+
+
+def queue(conn, artist: str, who: str = "", **opts) -> int:
+    """An artist task; refused while that artist has one queued or running."""
+    open_ = conn.execute(
+        "SELECT id FROM tasks WHERE kind = 'artist' AND state IN ('queued', 'running')"
+        " AND json_extract(args, '$.artist') = ? AND COALESCE(json_extract(args, '$.plan'), 0) = ?",
+        (artist, 1 if opts.get("plan") else 0),
+    ).fetchone()
+    if open_:
+        raise ValueError(f"{artist} has task {open_['id']} open already")
+    tid = tasks.enqueue(conn, "artist", {"artist": artist, **opts}, who=who)
+    if not opts.get("plan"):
+        conn.execute("UPDATE artists SET task_id = ?, updated = ? WHERE name = ?", (tid, db.now(), artist))
+    return tid
+
+
+def summary(conn, task_id: int) -> dict:
+    """A task's steps and results, for the page and the API."""
+    t = tasks.get(conn, task_id)
+    if t is None:
+        return {}
+    steps = [
+        {"step": r["step"], "result": json.loads(r["result"] or "{}"), "finished": r["finished"]}
+        for r in conn.execute("SELECT * FROM task_steps WHERE task_id = ? ORDER BY finished, rowid", (task_id,))
+    ]
+    return {k: t[k] for k in t.keys()} | {"args": json.loads(t["args"] or "{}"), "steps": steps}

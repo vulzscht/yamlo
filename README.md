@@ -16,8 +16,10 @@ yamlo does what beets alone does not:
   view, and undo for every import;
 - never deletes on its own: a person runs every delete.
 
-**Status: phase 0.** A web page and a worker sharing one SQLite database,
-reading a beets library read-only. Nothing above is built yet.
+**Status: phase 2, in progress.** The library work runs as a package
+(`yamlo artist <folder>`: decode, normalise, ALAC twins, manifest, the
+tagger, identify, check, extras, torrents, park, tidy) and as a worker task,
+one step at a time. The review, doubles and cover pages are still to come.
 
 ## Run
 
@@ -35,7 +37,14 @@ worker` as the second container of the same pod.
 | --- | --- | --- |
 | `YAMLO_DATA_DIR` | yamlo's own database (`app.db`); a local or block volume, never NFS | `./data` |
 | `YAMLO_BEETS_LIBRARY` | beets' `library.db`, opened read-only | unset |
-| `YAMLO_MUSIC_ROOT` | the collection's root (from phase 1) | unset |
+| `YAMLO_MUSIC_ROOT` | the collection's root: one mount, so a move is a rename | unset |
+| `YAMLO_WORK_DIR` | per-artist state (logs, decode list, manifest, move log) and the lock | `<root>/_yamlo` |
+| `YAMLO_LIBRARY_DIR`, `YAMLO_INBOX_DIR` | the library beets lays out; where albums it did not take wait | unset |
+| `YAMLO_TORRENTS_DIR` | `.torrent` files, by infohash | unset |
+| `YAMLO_BEETS_DIR` | beets' directory: yamlo writes `config.yaml` there, `library.db` beside it | unset |
+| `YAMLO_BEETS_CONFIG_DIR` | yamlo's own beets config directory, when beets' directory holds another tool's config; `library.db` is then `YAMLO_BEETS_LIBRARY` | unset |
+| `YAMLO_MIN_FREE_BYTES` | no writing step runs with less free space on the collection's volume | `1e12` |
+| `YAMLO_SCRATCH_DIR`, `YAMLO_WORKERS` | scratch space for splits; parallel decodes | the temp dir, `4` |
 | `YAMLO_HOST`, `YAMLO_PORT` | where the web side listens; a Kubernetes service link (`YAMLO_PORT=tcp://...`, from a Service named `yamlo`) is ignored | `0.0.0.0`, `8080` |
 | `YAMLO_WORKER_STALE_SECONDS` | a worker silent this long is taken for dead; its task resumes elsewhere | `120` |
 
@@ -50,7 +59,9 @@ ruff check . && ruff format --check . && pytest -q
 ```
 
 Every timestamp yamlo writes is UTC. A task's steps are committed one by
-one, so a task a crash interrupted resumes at its first unfinished step.
+one, so a task a crash interrupted resumes at its first unfinished step. A
+step that finds something a person must look at stops the task there; the
+person resumes it, and it goes on at that step.
 
 ## License
 
