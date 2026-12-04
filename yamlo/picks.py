@@ -41,7 +41,8 @@ doubles guard refused it); any problem, a file left in the folder included:
 
 `undo` takes an imported pick back from the move log: the tracks, `rip/*`,
 `artwork/*` and the cover go back into the inbox folder, under their old
-names; it refuses unknown files in the album folder, a destination that
+names (the cover as `cover.<ext>`, so the next import takes it again, unless
+the folder has a cover-named image of its own); it refuses unknown files in the album folder, a destination that
 exists, a hard-linked file. Nothing is deleted: the album folders it
 emptied go, and the `beet remove` that drops the album from beets'
 database is returned for a person to run. `reimport` is an undo (when the
@@ -65,7 +66,7 @@ from . import library_files as lf
 from .media import DISC_MARK, Counts, Folder, count_check, disc_folders, map_discs, map_sequence, scramble_check
 from .net import Client, NetError, discogs_release, musicbrainz
 from .pipeline import Locked, Stop, audio_count, lock, lock_holder, make_beets, work_dir
-from .text import AUDIO_EXTS, ext_of, junk_name
+from .text import AUDIO_EXTS, IMAGE_EXTS, ext_of, junk_name
 from .twins import remove_alac_twins
 from .write import WriteRefused, guarded
 
@@ -79,6 +80,18 @@ TOLERANCE = 5
 COUNTRIES = {"Russia": "RU", "Ukraine": "UA", "Belarus": "BY", "US": "US", "UK": "GB", "Germany": "DE",
              "Japan": "JP", "France": "FR", "Canada": "CA", "Europe": "XE", "Worldwide": "XW"}  # fmt: skip
 DISCOGS_MEDIA = {"File": "Digital Media", "CD": "CD", "Vinyl": "Vinyl", "Cassette": "Cassette"}
+
+
+# words in an image's name that make the tagger's cover search take it as
+# the album's cover (its cover_names)
+COVER_WORDS = ("cover", "front", "folder", "album", "art")
+
+
+def _names_at(folder: str) -> list[str]:
+    try:
+        return [n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))]
+    except FileNotFoundError:
+        return []
 
 
 class UndoRefused(Exception):
@@ -1034,7 +1047,7 @@ def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugi
         plan.append((r[3], r[2]))
     tracks = len(plan)
     mine = {s for s, _ in plan}
-    unknown = []
+    unknown, covers = [], []
     for dp, _, fns in os.walk(album):
         for n in fns:
             p = os.path.join(dp, n)
@@ -1045,11 +1058,27 @@ def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugi
             if head in ("rip", "artwork") and sub != head:
                 dst = os.path.join(root, sub[len(head) + 1 :])
             elif os.sep not in sub and os.path.splitext(n)[0].lower() == "cover":
-                dst = os.path.join(root, "Covers", f"cover (from the undone import){os.path.splitext(n)[1]}")
+                covers.append(p)
+                continue
             else:
                 unknown.append(sub)
                 continue
             plan.append((p, dst))
+    # The album's cover goes back as cover.<ext> in the folder, so that the
+    # next import takes it again (the tagger's cover search looks for a
+    # cover-named image in the folder itself). When the folder already has a
+    # cover-named image, the rip's own, that one stays the cover, and this
+    # one is kept aside under a name the search does not take.
+    names = _names_at(root) + [os.path.basename(d) for _, d in plan if os.path.dirname(d) == root]
+    taken = any(ext_of(n) in IMAGE_EXTS and any(w in n.lower() for w in COVER_WORDS) for n in names)
+    for p in covers:
+        ext = os.path.splitext(p)[1]
+        if not taken:
+            dst = os.path.join(root, f"cover{ext}")
+            taken = True
+        else:
+            dst = os.path.join(root, "Covers", f"cover (from the undone import){ext}")
+        plan.append((p, dst))
     if unknown:
         raise UndoRefused(f"files in the album folder this does not know: {unknown[:10]}")
     for src, dst in plan:
