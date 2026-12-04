@@ -319,3 +319,32 @@ def alac_empty_tail(path: str) -> bool:
     )
     last = out.split()[-1:] if rc == 0 else []
     return bool(last) and last[0].isdigit() and int(last[0]) <= 16
+
+
+def fix_mojibake(s: str) -> str:
+    """The inverse of `mojibake`: the Cyrillic the text would have been."""
+    kind = mojibake(s)
+    if kind == "utf8":
+        for wrong in ("latin-1", "cp1252"):
+            try:
+                t = s.encode(wrong).decode("utf-8")
+                if cyr(t) >= 2:
+                    return t
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+    elif kind == "cp1251":
+        for wrong in ("cp1252", "latin-1"):
+            try:
+                return s.encode(wrong).decode("cp1251")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+    return s
+
+
+def safe_name(s: str, limit: int = 150) -> str:
+    """A file name from a title: no path separators or characters Windows
+    refuses, at most `limit` bytes (names on a NAS cap at 255 bytes, and
+    Cyrillic takes two a letter)."""
+    s = re.sub(r"[\x00-\x1f/\\]", "_", s).strip().rstrip(". ")
+    s = re.sub(r'[<>:"?*|]', "_", s)
+    return s.encode("utf-8")[:limit].decode("utf-8", "ignore").strip() or "untitled"
