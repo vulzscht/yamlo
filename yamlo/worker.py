@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 
 from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
+    artists,  # noqa: F401  (registers the scan kind)
     db,
     tasks,
 )
