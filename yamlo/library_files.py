@@ -206,7 +206,9 @@ def extras(moves_path: str, roots: list[str], log_path: str, apply: bool = True)
     with open(moves_path, encoding="utf-8") as fh:
         for r in csv.reader(fh, delimiter="\t"):
             if len(r) >= 4 and r[2].startswith(prefixes):
-                pairs.setdefault(os.path.dirname(r[2]), os.path.dirname(r[3]))
+                # the latest import of a folder counts: one taken back and
+                # imported again has rows to an album folder that is gone
+                pairs[os.path.dirname(r[2])] = os.path.dirname(r[3])
     by_dest = Counter(pairs.values())
     jobs = []
     for src, dest in pairs.items():
