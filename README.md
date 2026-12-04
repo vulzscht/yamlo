@@ -36,7 +36,7 @@ worker` as the second container of the same pod.
 | `YAMLO_DATA_DIR` | yamlo's own database (`app.db`); a local or block volume, never NFS | `./data` |
 | `YAMLO_BEETS_LIBRARY` | beets' `library.db`, opened read-only | unset |
 | `YAMLO_MUSIC_ROOT` | the collection's root (from phase 1) | unset |
-| `YAMLO_HOST`, `YAMLO_PORT` | where the web side listens | `0.0.0.0`, `8080` |
+| `YAMLO_HOST`, `YAMLO_PORT` | where the web side listens; a Kubernetes service link (`YAMLO_PORT=tcp://...`, from a Service named `yamlo`) is ignored | `0.0.0.0`, `8080` |
 | `YAMLO_WORKER_STALE_SECONDS` | a worker silent this long is taken for dead; its task resumes elsewhere | `120` |
 
 `/api/v1/status` has the page's data as JSON; `/api/v1/openapi.json` is
