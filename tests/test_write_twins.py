@@ -74,6 +74,22 @@ def test_a_change_to_the_audio_is_put_back(track, tmp_path):
     assert not list(p.parent.glob(".*yamlo-bak"))
 
 
+def test_a_change_that_fails_part_way_is_put_back(track):
+    p = track("flac", fixtures.FLAC)
+    data = p.read_bytes()
+
+    def half_write_then_fail(path):
+        with open(path, "r+b") as fh:
+            fh.seek(len(data) // 2)
+            fh.truncate()
+        raise OSError("disk went away")
+
+    with pytest.raises(OSError, match="disk went away"):
+        write.guarded(str(p), half_write_then_fail)
+    assert p.read_bytes() == data
+    assert not list(p.parent.glob(".*yamlo-bak"))
+
+
 def test_a_lost_lame_header_is_put_back(track, monkeypatch):
     p = track("mp3", fixtures.MP3)
     data = p.read_bytes()

@@ -59,8 +59,14 @@ def guarded(path: str, change: Callable[[str], None], log: Callable[[dict], None
     backup = _backup_name(path)
     shutil.copy2(path, backup)
     try:
-        change(path)
-        after = audio_hash(path)
+        try:
+            change(path)
+            after = audio_hash(path)
+        except BaseException:
+            # the change failed part of the way (a write error, an interrupt):
+            # the file may be half written, so the copy taken before goes back
+            os.replace(backup, path)
+            raise
         broken = None
         if after != before:
             broken = "audio-hash-changed"
