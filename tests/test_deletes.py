@@ -135,3 +135,56 @@ def test_the_scheduler_queues_once_per_slot(tmp_path):
     assert len(w.due()) == 1
     t = w.conn.execute("SELECT who FROM tasks ORDER BY id DESC").fetchone()
     assert t["who"] == "schedule:tick"
+
+
+def test_free_originals_counts_freed_ops_and_ignores_moved_extras(tmp_path):
+    """An op whose originals are gone already was freed before: not a
+    problem. A cover an op wrote that moved on as an album extra does not
+    block its original; a missing audio output does."""
+    s = settings_for(tmp_path)
+    conn = db.open_db(s.app_db)
+    music, work = tmp_path / "music", tmp_path / "work"
+    norm = work / "A" / "normalise"
+    rows = []
+    # 1: freed before (its original is gone), outputs present
+    out1 = music / "A" / "X" / "01.mp3"
+    out1.parent.mkdir(parents=True)
+    out1.write_bytes(b"a")
+    rows.append(["t", "split", str(out1.parent), "x.mp3", "ok", "1", json.dumps([str(out1)]),
+                 json.dumps([str(norm / "originals" / "A" / "X" / "x.mp3")]), ""])  # fmt: skip
+    # 2: its cover output moved on (not followed), the audio is there, the original too
+    out2 = music / "A" / "Y" / "01.mp3"
+    out2.parent.mkdir(parents=True)
+    out2.write_bytes(b"b")
+    orig2 = norm / "originals" / "A" / "Y" / "y.mp3"
+    orig2.parent.mkdir(parents=True)
+    orig2.write_bytes(b"y" * 40)
+    outs2 = json.dumps([str(out2), str(out2.parent / "cover.jpg")])
+    rows.append(["t", "split", str(out2.parent), "y.mp3", "ok", "1", outs2, json.dumps([str(orig2)]), ""])
+    # 3: an audio output is missing: its original stays
+    orig3 = norm / "originals" / "A" / "Z" / "z.mp3"
+    orig3.parent.mkdir(parents=True)
+    orig3.write_bytes(b"z" * 10)
+    outs3 = json.dumps([str(music / "A" / "Z" / "01.mp3")])
+    rows.append(["t", "split", str(music / "A" / "Z"), "z.mp3", "ok", "1", outs3, json.dumps([str(orig3)]), ""])
+    (norm / "done.tsv").write_text("".join("\t".join(r) + "\n" for r in rows))
+    conn.execute("INSERT INTO artists (name, status, updated) VALUES ('A', 'parked', 'x')")
+    did = deletes.plan_now(conn, s, "free-originals", "A", "agent")
+    plan = json.loads(deletes.get(conn, did)["plan"])
+    assert [f["path"] for f in plan["files"]] == [str(orig2)], plan
+    assert any("2 ops verified" in c for c in plan["checks"]) and any("1 ops not verified" in c for c in plan["checks"])
+
+
+def test_a_plan_with_nothing_to_free_is_nothing(tmp_path):
+    s = settings_for(tmp_path)
+    conn = db.open_db(s.app_db)
+    norm = tmp_path / "work" / "A" / "normalise"
+    orig = norm / "originals" / "A" / "Z" / "z.mp3"
+    orig.parent.mkdir(parents=True)
+    orig.write_bytes(b"z")
+    row = ["t", "split", str(tmp_path / "music" / "A" / "Z"), "z.mp3", "ok", "1",
+           json.dumps([str(tmp_path / "music" / "A" / "Z" / "01.mp3")]), json.dumps([str(orig)]), ""]  # fmt: skip
+    (norm / "done.tsv").write_text("\t".join(row) + "\n")
+    conn.execute("INSERT INTO artists (name, status, updated) VALUES ('A', 'parked', 'x')")
+    did = deletes.plan_now(conn, s, "free-originals", "A", "agent")
+    assert deletes.get(conn, did)["state"] == "nothing"

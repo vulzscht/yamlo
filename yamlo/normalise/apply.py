@@ -454,16 +454,24 @@ def verify(ctx: Ctx, follow: list[str] = (), delete_verified: bool = False) -> l
         problems = []
         for o in outputs:
             o = where_now(o, files, dirs)
-            if not os.path.exists(o):
+            # only audio decides: a cover or cue an op wrote may have moved on
+            # as an album extra, which the tagger's move log does not follow
+            if not os.path.exists(o) and ext_of(o) in AUDIO_EXTS:
                 problems.append(f"missing {o}")
             elif o.endswith((".flac", ".wv")) and op != "retag":
                 cmd = ["flac", "-t", "-s", o] if o.endswith(".flac") else ["wvunpack", "-q", "-v", o]
                 rc, _, err = run(cmd)
                 if rc != 0:
                     problems.append(f"{cmd[0]} {os.path.basename(o)}: {err.strip()[:120]}")
-        for m in moved:
+        gone = [m for m in moved if not os.path.exists(m)]
+        if moved and len(gone) == len(moved) and not problems:
+            # every original of this op is gone already (freed by an earlier
+            # run): nothing is left to free, and that is not a problem
+            out.append((r, []))
+            continue
+        for m in gone:
             back = os.path.join(ctx.share, os.path.relpath(m, os.path.join(ctx.out, "originals")))
-            if not os.path.exists(m) and not (m.lower().endswith(".cue") and os.path.exists(back)):
+            if not (m.lower().endswith(".cue") and os.path.exists(back)):
                 problems.append(f"original gone: {m}")
         out.append((r, problems))
     with open(os.path.join(ctx.out, "verify.tsv"), "w", encoding="utf-8", newline="") as fh:
