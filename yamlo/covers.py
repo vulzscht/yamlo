@@ -453,9 +453,9 @@ def normalise_choice(row, choice: dict) -> dict:
     return out
 
 
-def fetch(settings, url: str) -> bytes:
+def fetch(settings, url: str, follow: bool = True) -> bytes:
     try:
-        data = client_for(settings).get_bytes(url, FETCH_LIMIT)
+        data = client_for(settings).get_bytes(url, FETCH_LIMIT, follow=follow)
     except NetError as e:
         raise tasks.Stopped(f"the image could not be fetched: {e}") from None
     if not data:
@@ -502,7 +502,8 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
     if kind == "caa-group":
         return prepare(fetch(settings, f"{COVERARTARCHIVE}/release-group/{choice['mbid']}/front"))
     check_url(choice["url"])
-    return prepare(fetch(settings, choice["url"]))
+    # a pasted URL: its host was checked, so no redirect elsewhere is followed
+    return prepare(fetch(settings, choice["url"], follow=False))
 
 
 def keep_old(path: str, folder: str, why: str) -> str:

@@ -91,7 +91,8 @@ class Client:
         if delay > 0:
             self.sleep(delay)
 
-    def _fetch(self, url: str, params: dict | None = None, headers: dict | None = None, method: str = "GET"):
+    def _fetch(self, url: str, params: dict | None = None, headers: dict | None = None, method: str = "GET",
+               follow: bool = True):  # fmt: skip
         """The response of a 200 (of a HEAD: also a redirect, not followed);
         None for a 404 (nothing there). Raises NetError when every attempt
         failed: a connection error, a timeout, 429 or 5xx; at once for any
@@ -105,7 +106,8 @@ class Client:
             self.requests += 1
             send = self.session.head if method == "HEAD" else self.session.get
             try:
-                r = send(url, params=params, headers=headers, timeout=self.timeout)
+                kw = {"allow_redirects": False} if method != "HEAD" and not follow else {}
+                r = send(url, params=params, headers=headers, timeout=self.timeout, **kw)
             except requests.RequestException as e:
                 last = type(e).__name__
             else:
@@ -169,10 +171,13 @@ class Client:
             self._store(cached, {"_status": 200 if found else 404})
         return found
 
-    def get_bytes(self, url: str, limit: int = 50_000_000) -> bytes | None:
+    def get_bytes(self, url: str, limit: int = 50_000_000, follow: bool = True) -> bytes | None:
         """The body (an image); None for a 404; never cached. A body over
-        `limit` bytes raises NetError ("too large"), as does `_fetch`."""
-        r = self._fetch(url)
+        `limit` bytes raises NetError ("too large"), as does `_fetch`. With
+        follow=False a redirect is refused (an HTTP 3xx NetError): a URL a
+        person pasted was checked for its host, and a redirect could lead
+        anywhere."""
+        r = self._fetch(url, follow=follow)
         if r is None:
             return None
         if len(r.content) > limit:

@@ -397,3 +397,29 @@ def test_import_covers_as_decisions(tmp_path):
     assert covers.import_fixed(conn, str(tsv))["updated"] == 1
     covers.keep(conn, 9, "alice")
     assert covers.import_fixed(conn, str(tsv))["skipped"] == 2
+
+
+def test_a_pasted_url_is_fetched_without_following_a_redirect(monkeypatch, tmp_path):
+    from yamlo import covers as cv
+    from yamlo.net import Client
+
+    seen = {}
+
+    class Resp:
+        status_code = 302
+        content = b""
+
+    def fake_get(url, **kw):
+        seen.update(kw)
+        return Resp()
+
+    c = Client("test", attempts=1, sleep=lambda s: None)
+    monkeypatch.setattr(c.session, "get", fake_get)
+    monkeypatch.setattr(cv, "client_for", lambda s: c)
+    import pytest
+
+    from yamlo import tasks
+
+    with pytest.raises(tasks.Stopped, match="HTTP 302"):
+        cv.fetch(None, "https://example.org/cover.jpg", follow=False)
+    assert seen["allow_redirects"] is False
