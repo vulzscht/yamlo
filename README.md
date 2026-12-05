@@ -21,8 +21,12 @@ yamlo does what beets alone does not:
 tagger, identify, check, extras, torrents, park, tidy) and as a worker task,
 one step at a time. The Review page (`/review`) shows each album the tagger
 did not take with its verdict and candidates; a person picks there, and the
-import, undo and reimport run as tasks. The doubles and cover pages are
-still to come.
+import, undo and reimport run as tasks. The Covers page (`/covers`) lists
+odd covers first (no cover, far from square, over 20 MB, one image on albums
+of other titles, no Cover Art Archive front) and replaces one from the
+album's own images, a sleeve's front panel, the Cover Art Archive (by the
+release only) or a URL, or clears it; the old cover is kept in `artwork/`.
+The doubles page is still to come.
 
 ## Run
 
