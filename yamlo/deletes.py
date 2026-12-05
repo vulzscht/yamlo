@@ -301,7 +301,8 @@ def plan_free_originals(conn, settings, artist: str) -> dict:
         if bad:
             checks.append(f"{len(bad)} ops not verified: their originals stay (verify.tsv)")
         originals = os.path.join(norm, "originals")
-        if os.path.isdir(originals):
+        if files and os.path.isdir(originals):
+            # the folders the deleted originals leave empty (only when some go)
             dirs += [dp for dp, _, _ in os.walk(originals)]
     else:
         checks.append("nothing was split or converted: no originals")
