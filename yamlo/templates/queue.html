@@ -146,9 +146,8 @@
       } else if (d.act === "scan") {
         await call("POST", "/api/v1/scan");
       } else if (d.act === "plan-free") {
-        await call("POST", "/api/v1/deletes/plan", { kind: "free-originals", target: d.artist });
-        msg.textContent = `Planned; the list shows on the Deletes page once the worker made it.`;
-        msg.className = "ok";
+        const j = await call("POST", "/api/v1/deletes/plan", { kind: "free-originals", target: d.artist });
+        location.href = j.task ? `/deletes?task=${j.task}` : "/deletes";
         return;
       }
       location.reload();

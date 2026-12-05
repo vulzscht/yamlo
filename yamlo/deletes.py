@@ -58,12 +58,36 @@ def get(conn, delete_id: int):
     return conn.execute("SELECT * FROM deletes WHERE id = ?", (delete_id,)).fetchone()
 
 
+def label(target: str, plan: dict) -> str:
+    """What a person recognises: the albums a plan touches ("artist - album"),
+    else its target (a path, an artist)."""
+    names = [f"{r.get('albumartist') or '?'} - {r.get('album') or '?'}" for r in plan.get("rows", [])]
+    if not names:
+        return target
+    return "; ".join(names[:3]) + (f" (+{len(names) - 3} more)" if len(names) > 3 else "")
+
+
+def plan_task(conn, task_id: int) -> tuple[str, int | None]:
+    """A delete-plan task's state and the delete row it made, if any."""
+    t = tasks.get(conn, task_id)
+    if t is None or t["kind"] != "delete-plan":
+        return "unknown", None
+    for r in conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (task_id,)):
+        did = json.loads(r["result"] or "{}").get("delete")
+        if did:
+            return t["state"], int(did)
+    return t["state"], None
+
+
 def view(row, files: bool = False, limit: int = 500) -> dict:
     d = {k: row[k] for k in row.keys() if k not in ("plan", "result")}
     plan = json.loads(row["plan"] or "{}")
     d["summary"] = plan.get("summary", "")
     d["checks"] = plan.get("checks", [])
     d["result"] = json.loads(row["result"] or "{}")
+    d["label"] = label(row["target"], plan)
+    d["move_bytes"] = sum(int(m.get("bytes") or 0) for m in plan.get("moves", []))
+    d["moves"] = len(plan.get("moves", []))
     if files:
         d["files_list"] = plan.get("files", [])[:limit]
         d["dirs_list"] = plan.get("dirs", [])[:limit]

@@ -17,6 +17,7 @@
     .bad { color: var(--bad); }
     .ok { color: var(--ok); }
     .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+    .card.focus { border: 2px solid var(--ok); }
     .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
     button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     button.danger { border-color: var(--bad); color: var(--bad); }
@@ -38,8 +39,10 @@
 
   <h2>Waiting for you ({{ pending|length }})</h2>
   {% for d in pending %}
-    <div class="card">
-      <b>{{ d.kind }}</b> · {{ d.target }} · {{ d.files }} files · {{ "%.2f"|format(d.bytes / 1e9) }} GB
+    <div class="card{% if focus.delete == d.id %} focus{% endif %}" id="delete-{{ d.id }}">
+      <b>{{ d.label }}</b>
+      <div class="muted">#{{ d.id }} · {{ d.kind }}{% if d.label != d.target %} · {{ d.target }}{% endif %} ·
+        {% if d.moves %}{{ d.moves }} album folder{{ "s" if d.moves != 1 }} · {{ "%.2f"|format(d.move_bytes / 1e9) }} GB{% else %}{{ d.files }} files · {{ "%.2f"|format(d.bytes / 1e9) }} GB{% endif %}</div>
       <div class="muted">planned {{ d.planned_at }}{% if d.planned_by %} by {{ d.planned_by }}{% endif %} · {{ d.summary }}</div>
       {% for c in d.checks %}<div class="{{ 'bad' if 'not verified' in c or 'stays' in c else 'muted' }}">· {{ c }}</div>{% endfor %}
       <details><summary>the list</summary><pre>{% for m in d.moves_list %}move ({{ m.why }}, {{ "%.2f"|format(m.bytes / 1e9) }} GB): {{ m.from }}
@@ -51,9 +54,9 @@
 {% endfor %}</pre></details>
       <div class="actions">
         {% if d.moves_list %}
-        <button class="danger" data-run="{{ d.id }}" data-verb="Move to the quarantine, and remove from beets" data-label="{{ d.kind }} {{ d.target }}: {{ d.moves_list|length }} album folders">move these folders</button>
+        <button class="danger" data-run="{{ d.id }}" data-verb="Move to the quarantine, and remove from beets" data-label="{{ d.label }}: {{ d.moves }} album folder{{ 's' if d.moves != 1 }}, {{ '%.2f'|format(d.move_bytes / 1e9) }} GB">move these folders</button>
         {% else %}
-        <button class="danger" data-run="{{ d.id }}" data-label="{{ d.kind }} {{ d.target }}: {{ d.files }} files, {{ '%.2f'|format(d.bytes / 1e9) }} GB">delete this list</button>
+        <button class="danger" data-run="{{ d.id }}" data-label="{{ d.label }}: {{ d.files }} files, {{ '%.2f'|format(d.bytes / 1e9) }} GB">delete this list</button>
         {% endif %}
         <button data-cancel="{{ d.id }}">cancel the plan</button>
       </div>
@@ -79,6 +82,21 @@
 </main>
 <script>
   const msg = document.getElementById("msg");
+  const focus = {{ focus|tojson }};
+  if (focus.task != null) {
+    const card = focus.delete != null && document.getElementById(`delete-${focus.delete}`);
+    if (card) {
+      card.scrollIntoView({ block: "center" });
+      msg.textContent = "Planned: the card in green."; msg.className = "ok";
+    } else if (focus.note) {
+      msg.textContent = `Nothing to run: ${focus.note}`; msg.className = "muted";
+    } else if (focus.state === "queued" || focus.state === "running") {
+      msg.textContent = `Planning (task ${focus.task})…`; msg.className = "muted";
+      setTimeout(() => location.reload(), 2000);
+    } else {
+      msg.textContent = `The plan (task ${focus.task}) is ${focus.state}: see the queue.`; msg.className = "bad";
+    }
+  }
   async function call(url) {
     const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     const j = await r.json().catch(() => ({}));

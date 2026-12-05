@@ -47,15 +47,25 @@ def register(app: FastAPI, settings, status, who) -> None:
         return [deletes.view(r) for r in rows]
 
     @app.get("/deletes", response_class=HTMLResponse, include_in_schema=False)
-    def deletes_page(request: Request):
+    def deletes_page(request: Request, task: int | None = None):
+        """Newest plan first. ?task=N (the plan a button just queued) waits
+        for that plan and points at its card."""
         c = conn()
         try:
-            pending = [deletes.view(r, files=True, limit=200) for r in
-                       c.execute("SELECT * FROM deletes WHERE state = 'planned' ORDER BY id").fetchall()]  # fmt: skip
+            rows = c.execute("SELECT * FROM deletes WHERE state = 'planned' ORDER BY id DESC").fetchall()
+            pending = [deletes.view(r, files=True, limit=200) for r in rows]
             history = [d for d in listing(c) if d["state"] != "planned"][:50]
+            focus = {"task": task}
+            if task is not None:
+                state, did = deletes.plan_task(c, task)
+                focus |= {"state": state, "delete": did}
+                row = deletes.get(c, did) if did else None
+                if row is not None and row["state"] != "planned":
+                    focus["note"] = deletes.view(row)["summary"] or row["state"]
         finally:
             c.close()
-        ctx = {"pending": pending, "history": history, "who": who(request), "kinds": sorted(deletes.KINDS)}
+        ctx = {"pending": pending, "history": history, "who": who(request), "kinds": sorted(deletes.KINDS),
+               "focus": focus}  # fmt: skip
         return TEMPLATES.TemplateResponse(request, "deletes.html", ctx)
 
     @app.get("/api/v1/deletes")
