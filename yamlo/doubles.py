@@ -26,6 +26,13 @@ the suggested copy), its own `verdict` and `note`. `keep` is the suggested
 copy's id; `verdict` the row's verdicts, joined with "+" when the extra
 copies differ.
 
+Each copy also says where it came from (`origin`: the folders its files
+were moved from, by the move logs; a refused candidate's, by parked.tsv).
+The task kind `doubles-compare` adds `checks` to each copy of a row (its
+rip log, decode, spectrum, dynamics, and its audio against the suggested
+copy's) and `better` to the copy the checks prefer (compare.py); a plan run
+keeps both while a copy's audio hashes stay the same.
+
 The plan's rules are the earlier tool's, unchanged. The audio hash of each
 album's files (`audio.audio_hash`: tags do not count). The copy that stays:
 an intake copy, else the best quality (`pressings.quality`), else FLAC over
@@ -74,7 +81,7 @@ import os
 import re
 from collections import Counter, defaultdict
 
-from . import db, deletes, picks, tasks
+from . import compare, db, deletes, picks, tasks
 from .audio import audio_hash, pcm_md5
 from .beetsplug.pressings import LOSSLESS as Q_LOSSLESS
 from .beetsplug.pressings import better, quality
@@ -303,9 +310,29 @@ def view(row, full: bool = True) -> dict:
         c["hashes"] = len(c.get("hash") or [])
         if not full:
             c.pop("hash", None)
+    best = next((c for c in d["copies"] if c.get("better")), None)
+    d["better"] = {"id": best["id"], "why": best["better"]} if best else None
+    d["compared"] = bool(d["copies"]) and all(c.get("checks") for c in d["copies"])
+    d["compare_note"] = next((c["checks"].get("verdict") for c in d["copies"] if c.get("checks")), None) or []
     first = next((c for c in d["copies"] if c.get("albumartist")), d["copies"][0] if d["copies"] else {})
     d["title"] = f"{first.get('albumartist', '')} – {first.get('album', '')}".strip(" –")
     return d
+
+
+CHECKED = ("checks", "better")
+
+
+def carry_checks(old: list[dict], new: list[dict]) -> None:
+    """A copy's comparison stays while its audio does (the same id and
+    hashes); with any copy changed, none does: `better` is relative."""
+    was = {c["id"]: c for c in old}
+    if {c["id"] for c in new} != set(was) or any((was[c["id"]].get("hash") or []) != (c.get("hash") or [])
+                                                  for c in new):  # fmt: skip
+        return
+    for c in new:
+        for k in CHECKED:
+            if k in was[c["id"]]:
+                c[k] = was[c["id"]][k]
 
 
 def save(conn, mbid: str, source: str, copies: list[dict], verdict: str, keep: str, note: str,
@@ -314,6 +341,8 @@ def save(conn, mbid: str, source: str, copies: list[dict], verdict: str, keep: s
     'same', or 'decided' (a person's decision stands; the row is left)."""
     row = conn.execute("SELECT * FROM doubles WHERE mbid = ? AND source = ? ORDER BY id DESC LIMIT 1",
                        (mbid, source)).fetchone()  # fmt: skip
+    if row is not None:
+        carry_checks(json.loads(row["copies"] or "[]"), copies)
     data = json.dumps(copies, ensure_ascii=False)
     if row is not None and row["state"] in ("decided", "kept"):
         return "decided"
@@ -361,6 +390,7 @@ def plan(conn, settings, artist: str | None = None, annotations: str | None = No
     library_dir = str(settings.library_dir or "")
     ann_path = annotations or os.path.join(work_dir(settings), "doubles", "navidrome-annotations.tsv")
     ann = load_annotations(ann_path, library_dir)
+    origins = compare.Origins(settings)
     c: Counter = Counter()
     seen = set()
     for i, (mbid, albums) in enumerate(sorted(groups(lib).items())):
@@ -372,6 +402,7 @@ def plan(conn, settings, artist: str | None = None, annotations: str | None = No
         seen.add(mbid)
         for d in ds:
             d["hash"] = hashes(d["paths"])
+            d["origin"] = origins.of_paths(d["paths"])
         keep = judge(ds, ann)
         extras = [d for d in ds if d is not keep]
         for d in extras:
@@ -383,7 +414,7 @@ def plan(conn, settings, artist: str | None = None, annotations: str | None = No
         c["releases"] += 1
     if not artist:
         c["rows gone"] += _gone(conn, "plan", seen)
-    refused = refused_rows(conn, settings, lib, artist)
+    refused = refused_rows(conn, settings, lib, artist, origins)
     c.update(refused)
     tasks.event(conn, "doubles planned", artist=artist, counts=dict(c))
     return dict(sorted(c.items()))
@@ -446,10 +477,11 @@ def _refused_tsv(conn, settings, artist: str | None) -> list[dict]:
     return out
 
 
-def refused_rows(conn, settings, lib, artist: str | None = None) -> Counter:
+def refused_rows(conn, settings, lib, artist: str | None = None, origins=None) -> Counter:
     """The refused picks as rows of source 'refused': per release, the
     library's copies and each candidate. Never queues anything."""
     c: Counter = Counter()
+    origins = origins or compare.Origins(settings)
     by: dict[str, dict[str, dict]] = defaultdict(dict)
     for x in _refused_cards(conn, artist) + _refused_tsv(conn, settings, artist):
         mbid = x["mbid"]
@@ -468,6 +500,7 @@ def refused_rows(conn, settings, lib, artist: str | None = None) -> Counter:
         lib_copies = [describe(a) for a in _albums_of(lib, mbid)]
         for d in lib_copies:
             d["hash"] = hashes(d["paths"])
+            d["origin"] = origins.of_paths(d["paths"])
         keep = keeper(lib_copies) if lib_copies else None
         for d in lib_copies:
             d.update(verdict="keep" if d is keep else "library", note="", match=d["tracks"] if d is keep else 0)
@@ -476,6 +509,7 @@ def refused_rows(conn, settings, lib, artist: str | None = None) -> Counter:
         for cid, x in cands.items():
             d = describe_folder(x["folder"], cid, x["card"])
             d["hash"] = hashes(d["paths"])
+            d["origin"] = origins.of_folder(x["folder"])
             d["verdict"] = "refused"
             if keep is None:
                 d["match"], d["note"] = 0, "no album of this release in the library any more"
@@ -503,6 +537,43 @@ def step_plan(run: tasks.Run) -> dict:
 
 
 tasks.kind("doubles-plan", [("plan", step_plan)])
+
+
+def compared(row) -> bool:
+    return all(c.get("checks") for c in json.loads(row["copies"] or "[]"))
+
+
+def compare_rows(conn, settings, row_id: int | None = None, again: bool = False, stopping=lambda: False) -> dict:
+    """The copies of one row (or of every open row not compared yet) side
+    by side: origin, checks and the better copy, written into the row.
+    Reads the audio only; moves nothing."""
+    if row_id is not None:
+        rows = [r for r in [get(conn, row_id)] if r is not None]
+        if not rows:
+            raise tasks.Stopped(f"no double {row_id}")
+    else:
+        rows = conn.execute("SELECT * FROM doubles WHERE state IN ('open', 'ready', 'hold') ORDER BY id").fetchall()
+    c: Counter = Counter()
+    for r in rows:
+        if not again and row_id is None and compared(r):
+            c["already compared"] += 1
+            continue
+        copies = compare.compare(settings, json.loads(r["copies"] or "[]"), r["keep"], stopping)
+        conn.execute("UPDATE doubles SET copies = ?, version = version + 1, updated = ? WHERE id = ?",
+                     (json.dumps(copies, ensure_ascii=False), db.now(), r["id"]))  # fmt: skip
+        c["compared"] += 1
+        c["a better copy" if any(x.get("better") for x in copies) else "no better copy"] += 1
+    tasks.event(conn, "doubles compared", row=row_id, counts=dict(c))
+    return dict(sorted(c.items()))
+
+
+def step_compare(run: tasks.Run) -> dict:
+    row = run.args.get("row")
+    return compare_rows(run.conn, run.settings, int(row) if row is not None else None, bool(run.args.get("again")),
+                        run.stopping)  # fmt: skip
+
+
+tasks.kind("doubles-compare", [("compare", step_compare)])
 
 
 # --- a person's decision -----------------------------------------------------------------------
