@@ -64,6 +64,16 @@ class Settings:
     # a Discogs personal access token; without one Discogs is not asked
     # (it answers 401). Sent to api.discogs.com only, never shown
     discogs_token: str = field(default="", repr=False)
+    # Navidrome: its address and an app user (Subsonic and native API). The
+    # password is sent to that address only, never shown or logged
+    navidrome_url: str = ""
+    navidrome_user: str = ""
+    navidrome_password: str = field(default="", repr=False)
+    # the Lidarr intake: Lidarr's media folder (hard links to what the torrent
+    # client seeds from the downloads folder). Both set: the `intake`
+    # schedule runs; either unset: it is off
+    intake_dir: Path | None = None
+    downloads_dir: Path | None = None
 
     @property
     def app_db(self) -> Path:
@@ -110,6 +120,11 @@ def load() -> Settings:
         workers=int(os.environ.get("YAMLO_WORKERS", "4")),
         user_agent=os.environ.get("YAMLO_USER_AGENT", "").strip() or Settings.user_agent,
         discogs_token=os.environ.get("YAMLO_DISCOGS_TOKEN", "").strip(),
+        navidrome_url=os.environ.get("YAMLO_NAVIDROME_URL", "").strip().rstrip("/"),
+        navidrome_user=os.environ.get("YAMLO_NAVIDROME_USER", "").strip(),
+        navidrome_password=os.environ.get("YAMLO_NAVIDROME_PASSWORD", ""),
+        intake_dir=_path("YAMLO_INTAKE_DIR"),
+        downloads_dir=_path("YAMLO_DOWNLOADS_DIR"),
         http_cache_dir=_path("YAMLO_HTTP_CACHE_DIR"),
         require_identity=os.environ.get("YAMLO_REQUIRE_IDENTITY", "").strip().lower() in ("1", "true", "yes", "on"),
         root_skip=tuple(p.strip() for p in os.environ.get("YAMLO_ROOT_SKIP", "").split(",") if p.strip()),

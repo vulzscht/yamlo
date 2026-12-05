@@ -61,7 +61,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from . import db, review, tasks
+from . import db, navidrome, review, tasks
 from . import library_files as lf
 from .media import DISC_MARK, Counts, Folder, count_check, disc_folders, map_discs, map_sequence, scramble_check
 from .net import Client, NetError, discogs_release, musicbrainz
@@ -980,6 +980,8 @@ def step_import(run: tasks.Run) -> dict:
         for c in group:
             record(conn, c["id"], run.id, status, c["value"], n, detail)
         counts[status] += len(group)
+    if any(counts[k] for k in IMPORTED):
+        navidrome.request_scan(conn, run.settings, who=_holder(run))
     return {"cards": sum(counts.values()), "counts": dict(sorted(counts.items())), "skipped": skipped}
 
 

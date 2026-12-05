@@ -136,6 +136,11 @@ class Client:
             self._store(cached, data if r is not None else {"_status": 404})
         return data
 
+    def get(self, url: str, params: dict | None = None, headers: dict | None = None):
+        """The response of a 200, headers and all; None for a 404; never
+        cached. Raises NetError as `_fetch`."""
+        return self._fetch(url, params, headers)
+
     def get_text(self, url: str, params: dict | None = None, headers: dict | None = None) -> str:
         """The body as text (an HTML page); "" for a 404; never cached. Raises
         NetError as `_fetch`."""

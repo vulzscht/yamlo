@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import __version__, artist_task, db, deletes_web, library, queue, review_web, tasks, tokens
+from . import __version__, artist_task, db, deletes_web, library, navidrome_web, queue, review_web, tasks, tokens
 from . import artists as _artists  # noqa: F401  (registers the scan kind)
 from . import picks as _picks  # noqa: F401  (registers the import-picks kind)
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
@@ -244,6 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- the review
     review_web.register(app, settings, status, who)
     deletes_web.register(app, settings, status, who)
+    navidrome_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 

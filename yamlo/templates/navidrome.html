@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo navidrome</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    .actions { margin: 8px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px; }
+    td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; word-break: break-all; }
+    th { color: var(--muted); font-weight: normal; }
+    td.n { text-align: right; }
+    .wrap { overflow-x: auto; }
+    #msg { min-height: 1.5em; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Navidrome</h1>
+  <p class="muted"><a href="/">yamlo</a> · read through Navidrome's APIs with an app user; yamlo never writes Navidrome's database. A missing file is one the last scan did not find: the move logs say where it went, and whether that copy is there. Remove missing files in Navidrome once their new copies are there.</p>
+  <div id="msg" class="muted"></div>
+
+  {% if not configured %}
+    <p class="bad">Not configured: set YAMLO_NAVIDROME_URL, YAMLO_NAVIDROME_USER and YAMLO_NAVIDROME_PASSWORD.</p>
+  {% elif error %}
+    <p class="bad">Navidrome: {{ error }}</p>
+  {% endif %}
+
+  {% if scan %}
+  <h2>Scan</h2>
+  <dl>
+    <dt>Server</dt><dd>{{ server.server }} {{ server.server_version }} · API {{ server.api }}</dd>
+    <dt>Now</dt><dd class="{{ 'ok' if scan.scanning else '' }}">{{ 'scanning' if scan.scanning else 'idle' }}{% if scan.type %} · {{ scan.type }}{% endif %}</dd>
+    <dt>Files</dt><dd>{{ scan.count }}{% if scan.folders is not none %} in {{ scan.folders }} folders{% endif %}</dd>
+    <dt>Last scan</dt><dd>{{ scan.last_scan or 'never' }}</dd>
+    {% if scan.error %}<dt>Error</dt><dd class="bad">{{ scan.error }}</dd>{% endif %}
+  </dl>
+  <div class="actions">
+    <button data-scan="false">scan now</button>
+    <button data-scan="true">full scan (re-reads every file's tags)</button>
+  </div>
+  {% endif %}
+
+  {% if missing %}
+  <h2>Missing files{% if missing.available %} ({{ missing.total }}){% endif %}</h2>
+  {% if not missing.available %}
+    <p class="muted">Not available: {{ missing.reason }}.</p>
+  {% elif not missing.files %}
+    <p class="muted">None.</p>
+  {% else %}
+    <p>{% for k, v in missing.counts.items() %}<span class="{{ 'ok' if k == 'moved' else 'bad' }}">{{ k }} {{ v }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <div class="wrap"><table>
+      <tr><th>missing</th><th>album</th><th>moved to</th><th>when</th><th>log</th></tr>
+      {% for f in missing.files[:rows] %}
+        <tr><td>{{ f.path }}</td><td class="muted">{{ f.album_artist or f.artist }} · {{ f.album }}</td>
+          <td class="{{ 'ok' if f.exists else 'bad' }}">{{ f.moved_to or f.state }}{% if f.moved_to and not f.exists %} (gone){% endif %}{% if f.hops > 1 %} <span class="muted">({{ f.hops }} moves)</span>{% endif %}</td>
+          <td class="muted">{{ f.moved_at }}</td><td class="muted">{{ f.log }}</td></tr>
+      {% endfor %}
+    </table></div>
+    {% if missing.files|length > rows %}<p class="muted">{{ missing.files|length - rows }} more: <a href="/api/v1/navidrome/missing">all as JSON</a></p>{% endif %}
+  {% endif %}
+  {% endif %}
+
+  {% if scan %}
+  <h2>Stars and plays on what planned deletes would change</h2>
+  {% if not notes %}
+    <p class="muted">No planned delete touches the library.</p>
+  {% else %}
+    <p class="muted">The app user's own stars, ratings and plays.</p>
+    <div class="wrap"><table>
+      <tr><th>folder</th><th class="n">songs</th><th class="n">starred</th><th class="n">rated</th><th class="n">plays</th></tr>
+      {% for n in notes %}
+        {% if n.error %}
+          <tr><td>{{ n.folder }}</td><td colspan="4" class="bad">{{ n.error }}</td></tr>
+        {% else %}
+          <tr><td>{{ n.folder }}</td><td class="n">{{ n.songs }}</td><td class="n {{ 'bad' if n.starred else '' }}">{{ n.starred }}</td>
+            <td class="n {{ 'bad' if n.rated else '' }}">{{ n.rated }}</td><td class="n {{ 'bad' if n.plays else '' }}">{{ n.plays }}</td></tr>
+        {% endif %}
+      {% endfor %}
+    </table></div>
+  {% endif %}
+  {% endif %}
+  <p class="muted">{{ who }}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  document.querySelectorAll("button[data-scan]").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/v1/navidrome/scan", { method: "POST", headers: { "content-type": "application/json" },
+                                                        body: JSON.stringify({ full: b.dataset.scan === "true" }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || r.status);
+      msg.textContent = "scan started"; msg.className = "ok";
+      setTimeout(() => location.reload(), 1500);
+    } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
+  }));
+</script>
+</body>
+</html>
