@@ -1,6 +1,6 @@
 """The Doubles page and its API.
 
-Reading, planning and deciding are open to the page and to agents (a write
+Reading, planning, comparing and deciding are open to the page and to agents (a write
 token may decide: a decision moves nothing). A decision carries the row's
 `version` back as `If-Match` (409 `version-changed` otherwise), like a
 review card. Moving a dropped copy into the quarantine is a planned delete
@@ -27,6 +27,14 @@ class DecisionBody(BaseModel):
 
     keep: list[str] | str
     note: str = ""
+
+
+class CompareBody(BaseModel):
+    """One row (`row`), or every open row not compared yet; `again` compares
+    rows already compared too."""
+
+    row: int | None = None
+    again: bool = False
 
 
 class PlanBody(BaseModel):
@@ -122,6 +130,24 @@ def register(app: FastAPI, settings, status, who) -> None:
         try:
             return idempotent(c, idempotency_key, f"POST /doubles/plan {body.artist or '*'}",
                               lambda: (tasks.enqueue(c, "doubles-plan", args, who=name), name))  # fmt: skip
+        finally:
+            c.close()
+
+    @app.post("/api/v1/doubles/compare")
+    def api_compare(request: Request, body: CompareBody | None = None,
+                    idempotency_key: str | None = Header(None)) -> dict:  # fmt: skip
+        """A doubles-compare task: each copy's origin, rip log, decode,
+        spectrum and dynamics, its audio against the suggested copy's, and
+        the better copy. It reads audio only."""
+        body = body or CompareBody()
+        args = {k: v for k, v in (("row", body.row), ("again", body.again)) if v not in (None, False)}
+        c = conn()
+        name = who(request)
+        try:
+            if body.row is not None:
+                read(c, body.row)
+            return idempotent(c, idempotency_key, f"POST /doubles/compare {body.row if body.row is not None else '*'}",
+                              lambda: (tasks.enqueue(c, "doubles-compare", args, who=name), name))  # fmt: skip
         finally:
             c.close()
 

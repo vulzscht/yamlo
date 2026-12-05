@@ -34,9 +34,9 @@
 <body>
 <main>
   <h1>Doubles</h1>
-  <p class="muted"><a href="/">yamlo</a> · one MusicBrainz release on two or more albums, and picks refused as already in the library. Keep one copy or all; the copies that go move to the quarantine only when a person runs that on <a href="/deletes">Deletes</a>.</p>
+  <p class="muted"><a href="/">yamlo</a> · one MusicBrainz release on two or more albums, and picks refused as already in the library. "came from" is the folder each copy was moved from (the move logs); "compare" checks each copy's rip log, decode, spectrum (a low-pass: a lossy source) and dynamics, and its audio against the suggested copy's. Keep one copy or all; the copies that go move to the quarantine only when a person runs that on <a href="/deletes">Deletes</a>.</p>
   <p class="tabs">{% for s, n in counts.items() %}<a href="/doubles?state={{ s }}" class="{{ 'on' if s == state else '' }}">{{ s }} {{ n }}</a>{% endfor %}
-    · <button id="plan">plan the doubles again</button></p>
+    · <button id="plan">plan the doubles again</button> <button id="compare-open">compare the open ones</button></p>
   <div id="msg" class="muted"></div>
 
   {% for d in rows %}
@@ -47,11 +47,12 @@
       {% if d.note %}<div class="muted">{{ d.note }}</div>{% endif %}
       {% if d.decision.keep %}<div class="ok">decided by {{ d.decided_by or "?" }}: keep {{ d.decision.keep|join(", ") }}{% if d.decision.drop %}; drop {{ d.decision.drop|join(", ") }}{% endif %}{% if d.decision.import_task %}; import task {{ d.decision.import_task }}{% endif %}</div>{% endif %}
       <div class="wrap"><table>
-        <tr><th>copy</th><th>source</th><th>format</th><th>bits / rate</th><th class="n">tracks</th><th class="n">audio in suggested</th><th>folder</th><th>verdict</th><th></th></tr>
+        <tr><th>copy</th><th>source</th><th>came from</th><th>format</th><th>bits / rate</th><th class="n">tracks</th><th class="n">audio in suggested</th><th>folder</th><th>verdict</th><th></th></tr>
         {% for c in d.copies %}
           <tr class="{{ 'keep' if c.id == d.keep else '' }}">
             <td>{{ c.id }}{% if c.id == d.keep %} <span class="muted">(suggested)</span>{% endif %}</td>
             <td>{{ c.source }}</td>
+            <td class="dir">{% for o in c.origin or [] %}{% if o.folder %}{{ o.folder }}{% else %}<span class="muted">{{ o.log }}</span>{% endif %}<br><span class="muted">{% if o.files %}{{ o.files }} files{% endif %}{% if o.at %} · {{ o.at[:10] }}{% endif %}{% if o.folder and o.log %} · {{ o.log }}{% endif %}</span><br>{% else %}<span class="muted">not in a move log</span>{% endfor %}</td>
             <td>{{ c.formats or "?" }}</td>
             <td>{{ c.rate }}</td>
             <td class="n">{{ c.tracks }}</td>
@@ -62,9 +63,30 @@
           </tr>
         {% endfor %}
       </table></div>
+      {% if d.compared %}
+      <div class="wrap"><table class="checks">
+        <tr><th>copy</th><th>rip log</th><th>decode</th><th>spectrum</th><th class="n">DR</th><th class="n">at full scale</th><th class="n">peak dBFS</th><th>against the suggested copy</th></tr>
+        {% for c in d.copies %}{% set k = c.checks %}
+          <tr class="{{ 'keep' if c.better else '' }}">
+            <td>{{ c.id }}</td>
+            {% if k %}
+            <td>{% if k.log.found %}{{ k.log.ripper }}: {{ k.log.accurate }} of {{ c.tracks }} AccurateRip{% if k.log.not_in_ar %}, {{ k.log.not_in_ar }} not in its database{% endif %}{% if k.log.errors or k.log.crc_mismatch %}, <span class="bad">{{ k.log.errors }} read errors, {{ k.log.crc_mismatch }} CRC mismatches</span>{% endif %}{% if k.log.checksum %}, checksum{% endif %}{% else %}<span class="muted">no rip log</span>{% endif %}</td>
+            <td>{% if k.audio.decode_errors %}<span class="bad">{{ k.audio.decode_errors }} errors</span>{% else %}clean{% endif %}</td>
+            <td>{% if k.audio.lossy_source %}<span class="bad">low-pass at {{ k.audio.cutoff_khz }} kHz in {{ k.audio.cutoff_tracks }} of {{ k.audio.tracks }} tracks</span>{% elif k.audio.cutoff_tracks %}low-pass in {{ k.audio.cutoff_tracks }} of {{ k.audio.tracks }} tracks{% else %}full{% endif %}</td>
+            <td class="n">{{ k.audio.dr if k.audio.dr is not none else "?" }}</td>
+            <td class="n">{{ k.audio.clipped }}</td>
+            <td class="n">{{ k.audio.peak }}</td>
+            <td>{% if k.vs_suggested %}{{ k.vs_suggested.text }}{% elif c.id == d.keep %}<span class="muted">(suggested)</span>{% endif %}</td>
+            {% else %}<td colspan="7" class="muted">could not be read</td>{% endif %}
+          </tr>
+        {% endfor %}
+      </table></div>
+      {% if d.better %}<div class="ok">better: <b>{{ d.better.id }}</b> · {{ d.better.why|join("; ") }}</div>{% else %}<div class="muted">{{ d.compare_note|join("; ") }}</div>{% endif %}
+      {% endif %}
       <div class="actions">
         {% if d.state in ("open", "ready", "hold", "decided", "kept") %}<button data-keep="all">keep all</button>{% endif %}
         {% if d.state in ("decided", "ready") %}<button data-quarantine="1">plan the quarantine</button>{% endif %}
+        <button data-compare="1">{{ "compare again" if d.compared else "compare the copies" }}</button>
       </div>
     </div>
   {% else %}
@@ -97,6 +119,17 @@
     try { await send("POST", `/api/v1/doubles/${card.dataset.id}/quarantine`); location.href = "/deletes"; }
     catch (e) { fail(e); }
   }));
+  document.querySelectorAll("button[data-compare]").forEach((b) => b.addEventListener("click", async () => {
+    const card = b.closest(".card");
+    try {
+      const j = await send("POST", "/api/v1/doubles/compare", { row: Number(card.dataset.id), again: true });
+      msg.textContent = `task ${j.task} queued: it decodes every track of every copy; reload when it is done`; msg.className = "ok";
+    } catch (e) { fail(e); }
+  }));
+  document.getElementById("compare-open").addEventListener("click", async () => {
+    try { const j = await send("POST", "/api/v1/doubles/compare"); msg.textContent = `task ${j.task} queued`; msg.className = "ok"; }
+    catch (e) { fail(e); }
+  });
   document.getElementById("plan").addEventListener("click", async () => {
     try { const j = await send("POST", "/api/v1/doubles/plan"); msg.textContent = `task ${j.task} queued`; msg.className = "ok"; }
     catch (e) { fail(e); }
