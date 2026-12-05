@@ -157,3 +157,17 @@ def test_a_step_a_person_accepted_stays_on_the_record(tmp_path):
     w.run_once()  # the fake file goes as far as it can; the record is what counts here
     st = json.load(open(tmp_path / "work" / "A" / "status.json"))
     assert "decode accepted by alice (decode: 1 of 1 files failed (decode.tsv))" in st["notes"], st
+
+
+def test_beets_shares_another_tools_import_history_when_told(tmp_path):
+    import yaml
+
+    from yamlo.pipeline import make_beets
+
+    s = settings_for(tmp_path, beets_dir=None, beets_config_dir=tmp_path / "yb", beets_library=tmp_path / "library.db",
+                     beets_statefile=tmp_path / "other" / "state.pickle")  # fmt: skip
+    make_beets(s, str(tmp_path / "music"))
+    cfg = yaml.safe_load((tmp_path / "yb" / "config.yaml").read_text())
+    assert cfg["statefile"] == str(tmp_path / "other" / "state.pickle")
+    make_beets(settings_for(tmp_path, beets_dir=tmp_path / "plain"), str(tmp_path / "music"))
+    assert "statefile" not in yaml.safe_load((tmp_path / "plain" / "config.yaml").read_text())

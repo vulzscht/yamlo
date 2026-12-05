@@ -58,6 +58,7 @@ worker` as the second container of the same pod.
 | `YAMLO_TORRENTS_DIR` | `.torrent` files, by infohash | unset |
 | `YAMLO_BEETS_DIR` | beets' directory: yamlo writes `config.yaml` there, `library.db` beside it | unset |
 | `YAMLO_BEETS_CONFIG_DIR` | yamlo's own beets config directory, when beets' directory holds another tool's config; `library.db` is then `YAMLO_BEETS_LIBRARY` | unset |
+| `YAMLO_BEETS_STATEFILE` | beets' import history (what it skips as imported before); share another tool's when both import into one library, or each imports the other's folders again | `<beets config dir>/state.pickle` |
 | `YAMLO_MIN_FREE_BYTES` | no writing step runs with less free space on the collection's volume | `1e12` |
 | `YAMLO_SCRATCH_DIR`, `YAMLO_WORKERS` | scratch space for splits; parallel decodes | the temp dir, `4` |
 | `YAMLO_HOST`, `YAMLO_PORT` | where the web side listens; a Kubernetes service link (`YAMLO_PORT=tcp://...`, from a Service named `yamlo`) is ignored | `0.0.0.0`, `8080` |

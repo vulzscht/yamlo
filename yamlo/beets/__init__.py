@@ -124,11 +124,17 @@ class Beets:
     env: dict[str, str] = field(default_factory=dict)
     # beets' database; by default config_dir/library.db
     library_db: str = ""
+    # beets' import history (what `incremental` skips); by default
+    # config_dir/state.pickle. Another tool importing into the same library
+    # shares it, or each would import the other's folders again
+    statefile: str = ""
 
     def __post_init__(self) -> None:
         os.makedirs(self.config_dir, exist_ok=True)
         self.library_db = self.library_db or os.path.join(self.config_dir, "library.db")
         cfg = base_config(self.library_dir, self.library_db, self.music_root, self.torrents_dir, self.plugins)
+        if self.statefile:
+            cfg["statefile"] = self.statefile
         self._write("config.yaml", cfg)
         for name, overlay in OVERLAYS.items():
             self._write(f"{name}.yaml", overlay)
