@@ -26,8 +26,10 @@ import requests
 MUSICBRAINZ = "https://musicbrainz.org/ws/2"
 DISCOGS = "https://api.discogs.com"
 DISCOGS_HOST = "api.discogs.com"
-# MusicBrainz allows about one request a second, Discogs 60 a minute
-DEFAULT_INTERVALS = {"musicbrainz.org": 1.1, DISCOGS_HOST: 1.05}
+COVERARTARCHIVE = "https://coverartarchive.org"
+# MusicBrainz allows about one request a second, Discogs 60 a minute; the
+# Cover Art Archive sets no limit, and is asked gently all the same
+DEFAULT_INTERVALS = {"musicbrainz.org": 1.1, DISCOGS_HOST: 1.05, "coverartarchive.org": 0.5}
 
 
 class NetError(Exception):
@@ -89,11 +91,11 @@ class Client:
         if delay > 0:
             self.sleep(delay)
 
-    def _fetch(self, url: str, params: dict | None = None, headers: dict | None = None):
-        """The response of a 200; None for a 404 (nothing there). Raises
-        NetError when every attempt failed: a connection error, a timeout,
-        429 or 5xx; at once for any other 4xx (a 401 from Discogs without a
-        valid token). Not cached."""
+    def _fetch(self, url: str, params: dict | None = None, headers: dict | None = None, method: str = "GET"):
+        """The response of a 200 (of a HEAD: also a redirect, not followed);
+        None for a 404 (nothing there). Raises NetError when every attempt
+        failed: a connection error, a timeout, 429 or 5xx; at once for any
+        other 4xx (a 401 from Discogs without a valid token). Not cached."""
         host = urlsplit(url).hostname or ""
         if host == DISCOGS_HOST and self.discogs_token and not (headers or {}).get("Authorization"):
             headers = {**(headers or {}), "Authorization": f"Discogs token={self.discogs_token}"}
@@ -101,12 +103,13 @@ class Client:
         for attempt in range(self.attempts):
             self._wait_turn(host)
             self.requests += 1
+            send = self.session.head if method == "HEAD" else self.session.get
             try:
-                r = self.session.get(url, params=params, headers=headers, timeout=self.timeout)
+                r = send(url, params=params, headers=headers, timeout=self.timeout)
             except requests.RequestException as e:
                 last = type(e).__name__
             else:
-                if r.status_code == 200:
+                if r.status_code == 200 or (method == "HEAD" and r.status_code in (301, 302, 303, 307, 308)):
                     return r
                 if r.status_code == 404:
                     return None
@@ -146,6 +149,35 @@ class Client:
         NetError as `_fetch`."""
         r = self._fetch(url, params, headers)
         return "" if r is None else r.text
+
+    def exists(self, url: str) -> bool:
+        """Whether a HEAD finds something there (a 200, or a redirect to it);
+        False for a 404. Kept in the cache like any answer. Raises NetError
+        as `_fetch`."""
+        cached = self.cache_path(url, {"_method": "HEAD"})
+        if cached is not None and cached.exists():
+            try:
+                with open(cached, encoding="utf-8") as fh:
+                    status = json.load(fh).get("_status")
+            except (OSError, ValueError, AttributeError):
+                status = None
+            if status in (200, 404):
+                self.cached += 1
+                return status == 200
+        found = self._fetch(url, method="HEAD") is not None
+        if cached is not None:
+            self._store(cached, {"_status": 200 if found else 404})
+        return found
+
+    def get_bytes(self, url: str, limit: int = 50_000_000) -> bytes | None:
+        """The body (an image); None for a 404; never cached. A body over
+        `limit` bytes raises NetError ("too large"), as does `_fetch`."""
+        r = self._fetch(url)
+        if r is None:
+            return None
+        if len(r.content) > limit:
+            raise NetError(f"{urlsplit(url).hostname or ''}: too large")
+        return r.content
 
 
 def musicbrainz(client: Client, path: str, **params) -> dict:

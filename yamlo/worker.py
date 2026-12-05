@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
+    covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
     intake,  # noqa: F401  (registers the intake kind)

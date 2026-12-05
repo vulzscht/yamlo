@@ -1,0 +1,727 @@
+"""Covers: every album's cover looked at, and a person's choice applied.
+
+Task kinds:
+  covers-scan   over beets' library (read-only): each album's cover and what
+                is odd about it, into the `covers` table (PROBLEMS below), with
+                the candidates a person may choose from:
+                  - the album folder's own images, from every subfolder,
+                    `artwork/` first (a narrow strip is flagged: a disc's
+                    edge, a spine, an obi);
+                  - a sleeve's front panel cropped from an image about 2:1:
+                    the left square past the spine, or the right square;
+                  - the Cover Art Archive's front of the release, then of the
+                    release group (with `caa: true` the scan asks whether
+                    they exist: one HEAD each, cached);
+                  - a URL the person pastes, or no cover at all (clear).
+                Never a search by artist and title: it hands back other
+                albums' covers.
+  cover-apply   one album, one choice: the new cover.jpg is written (none for
+                clear), the old cover goes into `artwork/` under a name that
+                says it was the cover (numbered, never over another file),
+                and the image is embedded into every audio file through the
+                guarded write (a hard-linked file stops the whole apply
+                before anything changes; the audio hash must not move).
+                Holds the work dir's lock.
+
+A new image is a JPEG at quality 92, at most 3000 px a side; a JPEG that
+already fits is taken byte for byte.
+
+The `covers` row of an album: `path` its folder; `problems` [{code,
+detail}]; `candidates` with the current cover first (kind "current", with
+the album's names, ids, size, dimensions and md5); `decision` the last
+choice, who made it and what it did; `state` odd | ok | applied | kept |
+partial | gone; `version`, sent back as If-Match by a write.
+"""
+
+import csv
+import hashlib
+import io
+import ipaddress
+import json
+import logging
+import os
+import socket
+import sqlite3
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import db, tasks, write
+from .net import COVERARTARCHIVE, NetError
+from .review import UUID, Refused
+from .text import COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
+
+log = logging.getLogger("yamlo.covers")
+
+SQUARE = (0.8, 1.25)  # width / height of a cover
+SLEEVE = (1.8, 2.3)  # an image this wide is offered cropped to its front panel
+STRIP = 2.3  # narrower than this either way: not a front
+MAX_BYTES = 20_000_000  # a music server refuses to serve a bigger cover (Navidrome: 20 MB)
+SPINE = 0.06  # of a sleeve's height, skipped left of the front panel
+MAX_PX = 3000
+QUALITY = 92
+FETCH_LIMIT = 50_000_000
+LOCAL_SHOWN = 60  # images of one folder kept as candidates
+CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
+CHOICES = ("local", "crop", "caa-release", "caa-group", "url", "clear", "keep")
+PROBLEMS = {
+    "no-cover": "no cover",
+    "unreadable": "not an image that can be read",
+    "non-square": "far from square",
+    "oversize": "over 20 MB",
+    "same-image": "the same image as on albums of other titles",
+    "no-caa-front": "no front on the Cover Art Archive for the release",
+}
+DONE_STATES = ("applied", "kept", "partial")
+APPLY = "cover-apply"
+SCAN = "covers-scan"
+
+
+# --- reading beets' library and the images ---------------------------------------------
+
+
+def beets_albums(path, album_id: int | None = None) -> list[dict]:
+    """The albums of beets' library.db (read-only): id, names, artpath, the
+    MusicBrainz ids, the items' paths and the folder that holds them."""
+    if not path or not Path(path).is_file():
+        raise tasks.Stopped("no beets library: set YAMLO_BEETS_LIBRARY")
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+    try:
+        conn.row_factory = sqlite3.Row
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(albums)")}
+        want = [c for c in ("album", "albumartist", "artpath", "mb_albumid", "mb_releasegroupid") if c in cols]
+        where, params = (" WHERE id = ?", (album_id,)) if album_id is not None else ("", ())
+        albums = {}
+        for r in conn.execute(f"SELECT {', '.join(['id', *want])} FROM albums{where}", params):
+            a = {"id": int(r["id"]), "items": []}
+            for c in ("album", "albumartist", "mb_albumid", "mb_releasegroupid"):
+                a[c] = str(r[c] or "") if c in want else ""
+            art = r["artpath"] if "artpath" in want else None
+            a["artpath"] = os.fsdecode(art) if art else ""
+            albums[a["id"]] = a
+        iw = " WHERE album_id = ?" if album_id is not None else " WHERE album_id IS NOT NULL"
+        for aid, p in conn.execute(f"SELECT album_id, path FROM items{iw}", params):
+            if aid in albums and p:
+                albums[aid]["items"].append(os.fsdecode(p))
+    finally:
+        conn.close()
+    for a in albums.values():
+        dirs = sorted({os.path.dirname(p) for p in a["items"]})
+        if dirs:
+            a["folder"] = dirs[0] if len(dirs) == 1 else os.path.commonpath(dirs)
+        else:
+            a["folder"] = os.path.dirname(a["artpath"]) if a["artpath"] else ""
+    return [albums[k] for k in sorted(albums)]
+
+
+def md5_of(path: str) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def image_info(path: str) -> dict:
+    """size, width, height, format; `unreadable` when Pillow cannot open it."""
+    from PIL import Image
+
+    d = {"size": os.path.getsize(path), "width": None, "height": None, "format": ""}
+    try:
+        with Image.open(path) as im:
+            d["width"], d["height"] = im.size
+            d["format"] = (im.format or "").lower()
+    except Exception:  # noqa: BLE001 -- any failure to read is the finding
+        d["unreadable"] = True
+    return d
+
+
+def ratio(info: dict) -> float | None:
+    w, h = info.get("width"), info.get("height")
+    return w / h if w and h else None
+
+
+def crop_box(width: int, height: int, side: str = "left") -> tuple[int, int, int, int]:
+    """A sleeve's front panel: the left square past the spine (~6% of the
+    height), or the right square."""
+    if side == "right":
+        return max(0, width - height), 0, width, height
+    s = int(height * SPINE)
+    return s, 0, min(width, s + height), height
+
+
+def local_images(folder: str) -> list[str]:
+    """Image files under the folder (paths relative to it): `artwork/`
+    first, then the rest in name order."""
+    out = []
+    if not folder or not os.path.isdir(folder):
+        return out
+    for dp, dns, fns in os.walk(folder):
+        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith((".", "@")))
+        for f in fns:
+            if ext_of(f) in IMAGE_EXTS and not f.startswith("."):
+                out.append(os.path.relpath(os.path.join(dp, f), folder))
+    return sorted(out, key=lambda r: (r.split(os.sep)[0].casefold() != "artwork" or os.sep not in r, r.casefold()))
+
+
+def inside(folder: str, rel: str) -> str:
+    """The real path of `rel` under the folder; Refused when it leads out of
+    it (a `..`, a symlink out) or is not an image file."""
+    try:
+        root = os.path.realpath(folder)
+        target = os.path.realpath(os.path.join(root, rel))
+    except ValueError:
+        raise Refused("outside-folder", "not a path in the album's folder", 400) from None
+    if not folder or target == root or os.path.commonpath([root, target]) != root:
+        raise Refused("outside-folder", "not a file in the album's folder", 403)
+    if ext_of(target) not in IMAGE_EXTS:
+        raise Refused("not-an-image", "only image files are served", 403)
+    if not os.path.isfile(target):
+        raise Refused("no-such-file", "no such file", 404)
+    return target
+
+
+# --- what is odd, and what may replace it ----------------------------------------------
+
+
+def current_of(a: dict, caa: dict | None = None) -> dict:
+    c = {"kind": "current", "album": a["album"], "albumartist": a["albumartist"], "mb_albumid": a["mb_albumid"],
+         "mb_releasegroupid": a["mb_releasegroupid"], "artpath": a["artpath"], "path": "", "exists": False}  # fmt: skip
+    if caa and caa.get("release") == a["mb_albumid"]:
+        c["caa"] = caa
+    art = a["artpath"]
+    if art and os.path.isfile(art):
+        c["exists"] = True
+        c.update(image_info(art))
+        c["md5"] = md5_of(art)
+        root = os.path.realpath(a["folder"]) if a["folder"] else ""
+        if root and os.path.commonpath([root, os.path.realpath(art)]) == root:
+            c["path"] = os.path.relpath(art, a["folder"])
+    return c
+
+
+def problems_of(cur: dict, same: list[int]) -> list[dict]:
+    out = []
+    if not cur["exists"]:
+        out.append({"code": "no-cover", "detail": "the file is gone" if cur["artpath"] else "none set"})
+    elif cur.get("unreadable"):
+        out.append({"code": "unreadable", "detail": cur.get("format") or ext_of(cur["artpath"])})
+    else:
+        r = ratio(cur)
+        if r and not (SQUARE[0] <= r <= SQUARE[1]):
+            out.append({"code": "non-square", "detail": f"{cur['width']}x{cur['height']}, {r:.2f}"})
+    if cur["exists"] and cur["size"] > MAX_BYTES:
+        out.append({"code": "oversize", "detail": f"{cur['size'] / 1e6:.1f} MB"})
+    if same:
+        out.append({"code": "same-image", "detail": "also on album " + ", ".join(str(i) for i in same[:10]),
+                    "albums": same[:50]})  # fmt: skip
+    caa = cur.get("caa") or {}
+    if caa.get("front") is False:
+        out.append({"code": "no-caa-front", "detail": "none for the release"
+                    + ("; the release group has one" if caa.get("group_front") else "")})  # fmt: skip
+    return out
+
+
+def candidates_of(a: dict, cur: dict) -> list[dict]:
+    """The current cover first, then what may replace it."""
+    out = [cur]
+    folder = a["folder"]
+
+    def crops(rel: str, info: dict) -> None:
+        r = ratio(info)
+        if r and SLEEVE[0] <= r <= SLEEVE[1]:
+            for side in ("left", "right"):
+                x0, y0, x1, y1 = crop_box(info["width"], info["height"], side)
+                out.append({"kind": "crop", "path": rel, "side": side, "width": x1 - x0, "height": y1 - y0})
+
+    if cur.get("path") and not cur.get("unreadable"):
+        crops(cur["path"], cur)
+    for rel in local_images(folder)[:LOCAL_SHOWN]:
+        if rel == cur.get("path"):
+            continue
+        info = image_info(os.path.join(folder, rel))
+        c = {"kind": "local", "path": rel, **info}
+        r = ratio(info)
+        if r and (r > STRIP or r < 1 / STRIP):
+            c["flag"] = "a narrow strip: a disc's edge or a spine, not a front"
+        out.append(c)
+        crops(rel, info)
+    caa = cur.get("caa") or {}
+    if UUID.fullmatch(a["mb_albumid"] or "") and caa.get("front") is not False:
+        out.append({"kind": "caa-release", "url": f"{COVERARTARCHIVE}/release/{a['mb_albumid']}/front",
+                    "checked": caa.get("front") is True})  # fmt: skip
+    if UUID.fullmatch(a["mb_releasegroupid"] or "") and caa.get("group_front") is not False:
+        out.append({"kind": "caa-group", "url": f"{COVERARTARCHIVE}/release-group/{a['mb_releasegroupid']}/front",
+                    "checked": caa.get("group_front") is True})  # fmt: skip
+    return out
+
+
+def codes(problems: list[dict]) -> list[str]:
+    return sorted({p["code"] for p in problems})
+
+
+def store(conn, aid: int, folder: str, problems: list[dict], cands: list[dict]) -> bool:
+    """The album's row, written when something changed (the version moves
+    then). A decided album stays decided while no new problem shows."""
+    row = conn.execute("SELECT * FROM covers WHERE album_id = ?", (aid,)).fetchone()
+    p_json, c_json = json.dumps(problems, ensure_ascii=False), json.dumps(cands, ensure_ascii=False)
+    fresh = "odd" if problems else "ok"
+    if row is None:
+        conn.execute(
+            "INSERT INTO covers (album_id, path, problems, candidates, state, updated) VALUES (?, ?, ?, ?, ?, ?)",
+            (aid, folder, p_json, c_json, fresh, db.now()),
+        )
+        return True
+    state = fresh
+    if row["state"] in DONE_STATES:
+        seen = set(json.loads(row["decision"] or "{}").get("problems_at", []))
+        if set(codes(problems)) <= seen:
+            state = row["state"]
+    if (row["path"], row["problems"], row["candidates"], row["state"]) == (folder, p_json, c_json, state):
+        return False
+    conn.execute(
+        "UPDATE covers SET path = ?, problems = ?, candidates = ?, state = ?, version = version + 1, updated = ?"
+        " WHERE album_id = ?",
+        (folder, p_json, c_json, state, db.now(), aid),
+    )
+    return True
+
+
+def stored(conn) -> dict[int, dict]:
+    """The current cover as each row has it: md5, title, the CAA findings."""
+    out = {}
+    for r in conn.execute("SELECT album_id, candidates FROM covers WHERE state != 'gone'"):
+        cands = json.loads(r["candidates"] or "[]")
+        out[r["album_id"]] = cands[0] if cands else {}
+    return out
+
+
+def same_images(currents: dict[int, dict]) -> dict[int, list[int]]:
+    """Albums whose cover file is the same (md5) as on albums of other titles."""
+    by_md5: dict[str, list[tuple[int, str]]] = {}
+    for aid, c in currents.items():
+        if c.get("md5"):
+            by_md5.setdefault(c["md5"], []).append((aid, (c.get("album") or "").strip().casefold()))
+    out = {}
+    for group in by_md5.values():
+        for aid, title in group:
+            others = sorted(o for o, t in group if o != aid and t != title)
+            if others:
+                out[aid] = others
+    return out
+
+
+def rescan_one(conn, settings, aid: int) -> None:
+    """One album again (after an apply), against the others' stored md5s."""
+    albums = beets_albums(settings.beets_library, aid)
+    if not albums:
+        return
+    a = albums[0]
+    known = stored(conn)
+    cur = current_of(a, (known.get(aid) or {}).get("caa"))
+    known[aid] = cur
+    store(conn, aid, a["folder"], problems_of(cur, same_images(known).get(aid, [])), candidates_of(a, cur))
+
+
+# --- covers-scan ---------------------------------------------------------------------------
+
+
+def step_local(run: tasks.Run) -> dict:
+    albums = beets_albums(run.settings.beets_library)
+    known = stored(run.conn)
+    currents = {}
+    for n, a in enumerate(albums):
+        if n % 50 == 0 and run.stopping():
+            raise tasks.Interrupted()
+        currents[a["id"]] = current_of(a, (known.get(a["id"]) or {}).get("caa"))
+    same = same_images(currents)
+    changed = odd = 0
+    for a in albums:
+        cur = currents[a["id"]]
+        problems = problems_of(cur, same.get(a["id"], []))
+        odd += bool(problems)
+        changed += store(run.conn, a["id"], a["folder"], problems, candidates_of(a, cur))
+    ids = {a["id"] for a in albums}
+    gone = [r["album_id"] for r in run.conn.execute("SELECT album_id FROM covers WHERE state != 'gone'")]
+    gone = [i for i in gone if i not in ids]
+    for i in gone:
+        run.conn.execute(
+            "UPDATE covers SET state = 'gone', version = version + 1, updated = ? WHERE album_id = ?", (db.now(), i)
+        )
+    return {"albums": len(albums), "odd": odd, "changed": changed, "gone": len(gone)}
+
+
+def client_for(settings):
+    from .identify.task import client_for as shared
+
+    return shared(settings)
+
+
+def step_caa(run: tasks.Run) -> dict:
+    """With `caa: true`: whether the Cover Art Archive has a front for each
+    release (and, when not, for its release group)."""
+    if not run.args.get("caa"):
+        return {"skipped": "caa not asked"}
+    client = client_for(run.settings)
+    asked = missing = errors = 0
+    rows = run.conn.execute("SELECT album_id, problems, candidates FROM covers WHERE state != 'gone'").fetchall()
+    for r in rows:
+        if run.stopping():
+            raise tasks.Interrupted()
+        cands = json.loads(r["candidates"] or "[]")
+        if not cands:
+            continue
+        cur = cands[0]
+        rid, gid = cur.get("mb_albumid") or "", cur.get("mb_releasegroupid") or ""
+        if not UUID.fullmatch(rid) or (cur.get("caa") or {}).get("release") == rid:
+            continue
+        try:
+            front = client.exists(f"{COVERARTARCHIVE}/release/{rid}/front")
+            group = None
+            if not front and UUID.fullmatch(gid):
+                group = client.exists(f"{COVERARTARCHIVE}/release-group/{gid}/front")
+        except NetError as e:
+            errors += 1
+            log.warning("caa %s: %s", rid, e)
+            if errors >= CAA_ERRORS:
+                raise tasks.Stopped(f"the Cover Art Archive does not answer ({e}); resume to go on") from None
+            continue
+        errors = 0
+        asked += 1
+        missing += not front
+        cur["caa"] = {"release": rid, "front": front, "group_front": group}
+        problems = [p for p in json.loads(r["problems"] or "[]") if p["code"] != "no-caa-front"]
+        problems += [p for p in problems_of(cur, []) if p["code"] == "no-caa-front"]
+        cands = [c for c in cands if not (c["kind"] == "caa-release" and front is False)]
+        cands = [c for c in cands if not (c["kind"] == "caa-group" and group is False)]
+        for c in cands:
+            if c["kind"] == "caa-release":
+                c["checked"] = True
+            if c["kind"] == "caa-group" and group:
+                c["checked"] = True
+        folder = run.conn.execute("SELECT path FROM covers WHERE album_id = ?", (r["album_id"],)).fetchone()["path"]
+        store(run.conn, r["album_id"], folder, problems, cands)
+    return {"asked": asked, "no_front": missing, "requests": client.requests, "cached": client.cached}
+
+
+tasks.kind(SCAN, [("local", step_local), ("caa", step_caa)])
+
+
+# --- cover-apply ---------------------------------------------------------------------------
+
+
+def check_url(url: str) -> None:
+    """A pasted URL: http(s), on a host that resolves to public addresses
+    only (the worker must not be sent into the cluster's own network)."""
+    u = urlsplit(url or "")
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise Refused("bad-url", "an http or https URL", 422)
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        raise Refused("bad-url", "the URL's host does not resolve", 422) from None
+    if not infos or any(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos):
+        raise Refused("url-not-public", "the URL's host is not a public address", 422)
+
+
+def normalise_choice(row, choice: dict) -> dict:
+    """The choice as the task takes it; Refused when it cannot be applied."""
+    kind = (choice or {}).get("kind")
+    if kind not in CHOICES:
+        raise Refused("bad-choice", f"kind is one of {', '.join(CHOICES)}", 422)
+    cands = json.loads(row["candidates"] or "[]")
+    cur = cands[0] if cands else {}
+    out = {"kind": kind}
+    if kind in ("local", "crop"):
+        rel = str(choice.get("path") or "")
+        inside(row["path"], rel)
+        if kind == "local" and rel == cur.get("path"):
+            raise Refused("is-the-cover", "that image is the cover already")
+        out["path"] = rel
+        if kind == "crop":
+            side = choice.get("side") or "left"
+            if side not in ("left", "right"):
+                raise Refused("bad-choice", "side is left or right", 422)
+            out["side"] = side
+    elif kind in ("caa-release", "caa-group"):
+        mbid = cur.get("mb_albumid" if kind == "caa-release" else "mb_releasegroupid") or ""
+        if not UUID.fullmatch(mbid):
+            raise Refused("no-release", "the album has no MusicBrainz id for that", 409)
+        out["mbid"] = mbid
+    elif kind == "url":
+        check_url(str(choice.get("url") or ""))
+        out["url"] = str(choice["url"])
+    return out
+
+
+def fetch(settings, url: str) -> bytes:
+    try:
+        data = client_for(settings).get_bytes(url, FETCH_LIMIT)
+    except NetError as e:
+        raise tasks.Stopped(f"the image could not be fetched: {e}") from None
+    if not data:
+        raise tasks.Stopped("nothing at that address (404)")
+    return data
+
+
+def prepare(data: bytes, side: str | None = None) -> bytes:
+    """The bytes written as cover.jpg: a JPEG of at most MAX_PX a side
+    (quality QUALITY); a JPEG that fits as it is is kept byte for byte."""
+    from PIL import Image, ImageOps
+
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.load()
+    except Exception as e:  # noqa: BLE001
+        raise tasks.Stopped(f"not an image that can be read ({type(e).__name__})") from None
+    turned = im.getexif().get(0x0112, 1) not in (0, 1)  # an EXIF orientation to apply
+    if (not side and im.format == "JPEG" and not turned and max(im.size) <= MAX_PX and len(data) <= MAX_BYTES
+            and im.mode in ("RGB", "L")):  # fmt: skip
+        return data
+    if turned:
+        im = ImageOps.exif_transpose(im)
+    if side:
+        im = im.crop(crop_box(im.size[0], im.size[1], side))
+    im = im.convert("RGB")
+    if max(im.size) > MAX_PX:
+        im.thumbnail((MAX_PX, MAX_PX))
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=QUALITY)
+    return out.getvalue()
+
+
+def new_image(settings, folder: str, choice: dict) -> bytes | None:
+    kind = choice["kind"]
+    if kind == "clear":
+        return None
+    if kind in ("local", "crop"):
+        with open(inside(folder, choice["path"]), "rb") as fh:
+            data = fh.read()
+        return prepare(data, choice.get("side") if kind == "crop" else None)
+    if kind == "caa-release":
+        return prepare(fetch(settings, f"{COVERARTARCHIVE}/release/{choice['mbid']}/front"))
+    if kind == "caa-group":
+        return prepare(fetch(settings, f"{COVERARTARCHIVE}/release-group/{choice['mbid']}/front"))
+    check_url(choice["url"])
+    return prepare(fetch(settings, choice["url"]))
+
+
+def keep_old(path: str, folder: str, why: str) -> str:
+    """The old cover into the folder's artwork/ as "<name> (<why>, was the
+    cover)<ext>", numbered when that name is taken; its new path."""
+    art = next((os.path.join(folder, d) for d in sorted(os.listdir(folder))
+                if d.casefold() == "artwork" and os.path.isdir(os.path.join(folder, d))), None)  # fmt: skip
+    if art is None:
+        art = os.path.join(folder, "artwork")
+        os.makedirs(art, exist_ok=True)
+    base, ext = os.path.splitext(os.path.basename(path))
+    dst = os.path.join(art, f"{base} ({why}, was the cover){ext}")
+    n = 2
+    while os.path.lexists(dst):
+        dst = os.path.join(art, f"{base} ({why}, was the cover) {n}{ext}")
+        n += 1
+    os.rename(path, dst)
+    return dst
+
+
+def set_picture(path: str, data: bytes | None) -> None:
+    """The file's embedded images replaced by this one front cover (none:
+    every embedded image goes). Use through `write.guarded`."""
+    from mediafile import Image, ImageType, MediaFile
+
+    m = MediaFile(path)
+    m.images = [Image(data=data, desc="", type=ImageType.front)] if data else []
+    m.save()
+
+
+def beets_db_of(settings) -> str:
+    """The library.db beets runs against with these settings ("" when none)."""
+    if settings.beets_config_dir:
+        return str(settings.beets_library or "")
+    return os.path.join(str(settings.beets_dir), "library.db") if settings.beets_dir else ""
+
+
+def sync_artpath(settings, aid: int, new: str | None) -> str:
+    """beets' artpath for the album set to the new cover (or emptied), by
+    `beet modify` (nothing moved, nothing written to the files)."""
+    have = beets_db_of(settings)
+    if not have or not settings.beets_library or os.path.realpath(have) != os.path.realpath(settings.beets_library):
+        return "not updated: beets runs against another database than the one read"
+    try:
+        from .pipeline import make_beets
+
+        beets = make_beets(settings, str(settings.music_root or ""))
+        r = beets.run(["modify", "-a", "-y", "-M", "-W", f"id:{aid}", f"artpath={new}" if new else "artpath!"],
+                      timeout=600)  # fmt: skip
+    except Exception as e:  # noqa: BLE001 -- the cover is applied; beets' note is a finding
+        return f"not updated: {type(e).__name__}"
+    return "updated" if r.returncode == 0 else f"not updated: beet modify exited {r.returncode}"
+
+
+def record(conn, aid: int, decision: dict, state: str | None) -> None:
+    row = conn.execute("SELECT problems FROM covers WHERE album_id = ?", (aid,)).fetchone()
+    if row is not None:
+        decision.setdefault("problems_at", codes(json.loads(row["problems"] or "[]")))
+    sql = "UPDATE covers SET decision = ?, version = version + 1, updated = ?" + (", state = ?" if state else "")
+    params = [json.dumps(decision, ensure_ascii=False), db.now()] + ([state] if state else [])
+    conn.execute(sql + " WHERE album_id = ?", (*params, aid))
+
+
+def keep(conn, aid: int, who: str, task_id: int | None = None) -> None:
+    """The current cover is fine: the album leaves the odd ones until a new
+    problem shows."""
+    record(conn, aid, {"choice": {"kind": "keep"}, "who": who, "at": db.now(), "task": task_id}, "kept")
+    tasks.event(conn, "cover kept", who, task_id, album_id=aid)
+
+
+def _setup(run: tasks.Run, first: str) -> None:
+    from .pipeline import Locked, lock, work_dir
+
+    if run.args.get("choice", {}).get("kind") == "keep":
+        return
+    try:
+        run.ctx["lock"] = lock(work_dir(run.settings), "covers", holder=f"task:{run.id}")
+    except Locked as e:
+        raise tasks.Stopped(str(e)) from None
+
+
+def _teardown(run: tasks.Run, outcome: str, step: str, note: str) -> None:
+    lk = run.ctx.get("lock")
+    if lk and outcome != "interrupted":
+        from .pipeline import lock_holder
+
+        if lock_holder(os.path.dirname(lk)).split("\t")[1:2] == [f"task:{run.id}"]:
+            os.unlink(lk)
+    if outcome in ("stopped", "failed"):
+        aid = int(run.args["album_id"])
+        record(run.conn, aid, {"choice": run.args.get("choice"), "who": run.task["who"], "at": db.now(),
+                               "task": run.id, "outcome": outcome, "note": note[:1000]}, None)  # fmt: skip
+
+
+def step_apply(run: tasks.Run) -> dict:
+    s, aid, who = run.settings, int(run.args["album_id"]), run.task["who"]
+    choice = run.args.get("choice") or {}
+    if choice.get("kind") == "keep":
+        keep(run.conn, aid, who, run.id)
+        return {"kept": True}
+    albums = beets_albums(s.beets_library, aid)
+    if not albums:
+        raise tasks.Stopped(f"album {aid} is not in beets' library")
+    a = albums[0]
+    folder = a["folder"]
+    if not folder or not os.path.isdir(folder):
+        raise tasks.Stopped(f"the album's folder is not there: {folder}")
+    audio = [p for p in a["items"] if os.path.isfile(p)]
+    linked = [p for p in audio if os.stat(p).st_nlink > 1]
+    if linked:
+        raise tasks.Stopped(f"hard-linked: {len(linked)} of the album's files ({os.path.basename(linked[0])}, ...):"
+                            " nothing changed")  # fmt: skip
+    data = new_image(s, folder, choice)
+    old = a["artpath"] if a["artpath"] and os.path.isfile(a["artpath"]) else ""
+    jpg_here = old and ext_of(old) in ("jpg", "jpeg") and os.path.dirname(old) == folder
+    target = old if jpg_here else os.path.join(folder, "cover.jpg")
+    moving = [old] if old else []
+    if data is None:
+        # no cover left that a music server would take: the cover-named images at the top go too
+        moving += [os.path.join(folder, n) for n in sorted(os.listdir(folder))
+                   if COVER_NAMES.match(n) and os.path.isfile(os.path.join(folder, n))]  # fmt: skip
+    elif os.path.lexists(target):
+        moving.append(target)
+    why = "cleared" if data is None else "replaced"
+    part = os.path.join(folder, ".cover.yamlo-part")
+    kept = []
+    try:
+        if data is not None:
+            with open(part, "wb") as fh:
+                fh.write(data)
+        for p in dict.fromkeys(moving):
+            if os.path.lexists(p):
+                kept.append(keep_old(p, folder, why))
+        if data is not None:
+            os.replace(part, target)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    new_art = target if data is not None else None
+
+    def logit(ev: dict) -> None:
+        tasks.event(run.conn, "write", who, run.id, op="cover", path=ev["path"], hash=ev["hash"], album_id=aid)
+
+    written, refused, failed = 0, [], []
+    for p in audio:
+        try:
+            write.guarded(p, lambda f: set_picture(f, data), logit)
+            written += 1
+        except write.WriteRefused as e:
+            refused.append({"file": os.path.basename(p), "rule": str(e)})
+        except Exception as e:  # noqa: BLE001 -- one file's failure is recorded, the others go on
+            failed.append({"file": os.path.basename(p), "error": type(e).__name__})
+    beets_note = "unchanged" if new_art == (old or None) else sync_artpath(s, aid, new_art)
+    result = {"cover": new_art, "bytes": len(data) if data else 0, "kept_as": kept, "files": len(audio),
+              "embedded": written, "refused": refused, "failed": failed, "beets_artpath": beets_note}  # fmt: skip
+    state = "applied" if not refused and not failed else "partial"
+    before = run.conn.execute("SELECT problems FROM covers WHERE album_id = ?", (aid,)).fetchone()
+    seen = codes(json.loads(before["problems"] or "[]")) if before else []
+    if data is None:
+        seen = sorted({*seen, "no-cover"})  # a person cleared it: no cover is what was asked for
+    record(run.conn, aid, {"choice": choice, "who": who, "at": db.now(), "task": run.id, "outcome": state,
+                           "result": result, "problems_at": seen}, state)  # fmt: skip
+    tasks.event(run.conn, "cover applied", who, run.id, album_id=aid, kind=choice.get("kind"), state=state,
+                embedded=written, refused=len(refused), failed=len(failed))  # fmt: skip
+    rescan_one(run.conn, s, aid)
+    return result
+
+
+tasks.kind(APPLY, [("apply", step_apply)], setup=_setup, teardown=_teardown)
+
+
+def queue_apply(conn, aid: int, choice: dict, who: str, version: int | None = None) -> int:
+    if conn.execute(
+        f"SELECT 1 FROM tasks WHERE kind = '{APPLY}' AND state IN ('queued', 'running')"
+        " AND json_extract(args, '$.album_id') = ?",
+        (aid,),
+    ).fetchone():
+        raise Refused("task-open", f"a cover apply for album {aid} is queued already")
+    return tasks.enqueue(conn, APPLY, {"album_id": aid, "choice": choice, "version": version}, who=who)
+
+
+# --- an earlier tool's log -----------------------------------------------------------------
+
+
+def import_fixed(conn, path: str, apply: bool = False, who: str = "") -> dict:
+    """An earlier tool's fixed.tsv (at, album_id, album, old_cover, kept_as,
+    new_cover, result) as decisions on the albums' rows. A row that has a
+    later decision of its own keeps it."""
+    counts = {"rows": 0, "new": 0, "updated": 0, "skipped": 0}
+    with open(path, encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    for r in rows:
+        counts["rows"] += 1
+        try:
+            aid = int(r.get("album_id") or "")
+        except ValueError:
+            counts["skipped"] += 1
+            continue
+        decision = {"choice": {"kind": "refetch"}, "source": "import", "who": who, "at": r.get("at") or "",
+                    "outcome": "applied", "result": {"old_cover": r.get("old_cover") or "",
+                                                     "kept_as": [r["kept_as"]] if r.get("kept_as") else [],
+                                                     "cover": r.get("new_cover") or None,
+                                                     "note": r.get("result") or ""}}  # fmt: skip
+        row = conn.execute("SELECT decision FROM covers WHERE album_id = ?", (aid,)).fetchone()
+        if row is not None:
+            had = json.loads(row["decision"] or "{}")
+            if had and had.get("source") != "import":
+                counts["skipped"] += 1
+                continue
+        counts["new" if row is None else "updated"] += 1
+        if not apply:
+            continue
+        if row is None:
+            kept = r.get("kept_as") or ""
+            folder = os.path.dirname(os.path.dirname(kept)) if kept else ""
+            conn.execute(
+                "INSERT INTO covers (album_id, path, state, updated) VALUES (?, ?, 'applied', ?)",
+                (aid, folder, db.now()),
+            )
+        record(conn, aid, decision, "applied")
+        tasks.event(conn, "cover imported", who, album_id=aid, at=decision["at"], note=decision["result"]["note"])
+    return counts

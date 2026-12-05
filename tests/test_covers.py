@@ -1,0 +1,399 @@
+"""Covers: what is odd about each album's cover, the candidates (never a
+title search), the crop of a sleeve's front panel, and the apply: the old
+cover kept in artwork/, the new one embedded through the guarded write with
+the audio hash unchanged, a hard-linked file refused, clear; the image route
+serves nothing outside the album's folder."""
+
+import io
+import json
+import os
+import shutil
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from test_pipeline import settings_for
+
+from yamlo import audio, covers, db, fixtures, net, tasks, tokens
+from yamlo.web import create_app
+from yamlo.worker import Worker
+
+RID = "11111111-2222-3333-4444-555555555555"
+GID = "66666666-7777-8888-9999-000000000000"
+needs_audio = pytest.mark.skipif(
+    not all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "flac")), reason="needs ffmpeg and flac (the image has them)"
+)
+
+
+def img(path, w, h, color=(200, 30, 30), fmt=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (w, h), color).save(path, fmt)
+    return path
+
+
+def beets_lib(path, albums):
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE albums (id INTEGER PRIMARY KEY, album TEXT, albumartist TEXT, artpath BLOB,"
+                 " mb_albumid TEXT, mb_releasegroupid TEXT)")  # fmt: skip
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, album_id INTEGER, title TEXT, path BLOB)")
+    for a in albums:
+        art = str(a["art"]).encode() if a.get("art") else None
+        conn.execute("INSERT INTO albums VALUES (?, ?, ?, ?, ?, ?)",
+                     (a["id"], a["album"], "Artist", art, a.get("rid", ""), a.get("gid", "")))  # fmt: skip
+        for p in a["items"]:
+            conn.execute("INSERT INTO items (album_id, title, path) VALUES (?, ?, ?)", (a["id"], "t", str(p).encode()))
+    conn.commit()
+    conn.close()
+    return path
+
+
+def dummy_items(folder, n=1):
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i in range(n):
+        p = folder / f"0{i + 1} t.flac"
+        p.write_bytes(b"not audio")
+        out.append(p)
+    return out
+
+
+def rows(conn):
+    out = {}
+    for r in conn.execute("SELECT * FROM covers"):
+        d = dict(r)
+        d["problems"] = {p["code"]: p for p in json.loads(r["problems"])}
+        d["candidates"] = json.loads(r["candidates"])
+        out[r["album_id"]] = d
+    return out
+
+
+@pytest.fixture
+def library(tmp_path):
+    lib = tmp_path / "lib"
+    one = lib / "One"
+    img(one / "cover.jpg", 500, 500)
+    img(one / "artwork" / "front.png", 400, 400)
+    img(one / "Scans" / "back.jpg", 300, 300)
+    img(one / "artwork" / "disc-edge.jpg", 900, 100)
+    two = lib / "Two"
+    img(two / "cover.jpg", 1000, 500)
+    three, four = lib / "Three", lib / "One (again)"
+    for d in (three, four):
+        d.mkdir(parents=True)
+        shutil.copy(one / "cover.jpg", d / "cover.jpg")
+    six = lib / "Six"
+    img(six / "cover.jpg", 400, 400)
+    os.truncate(six / "cover.jpg", 21_000_000)  # sparse: over the 20 MB a server takes
+    albums = [
+        {"id": 1, "album": "One", "art": one / "cover.jpg", "items": dummy_items(one), "rid": RID, "gid": GID},
+        {"id": 2, "album": "Two", "art": two / "cover.jpg", "items": dummy_items(two)},
+        {"id": 3, "album": "Three", "art": three / "cover.jpg", "items": dummy_items(three)},
+        {"id": 4, "album": "ONE", "art": four / "cover.jpg", "items": dummy_items(four)},
+        {"id": 5, "album": "Five", "items": dummy_items(lib / "Five")},
+        {"id": 6, "album": "Six", "art": six / "cover.jpg", "items": dummy_items(six)},
+    ]
+    s = settings_for(tmp_path, beets_library=beets_lib(tmp_path / "library.db", albums))
+    return s, lib
+
+
+def scan(s, caa=False):
+    w = Worker(s, name="w")
+    tasks.enqueue(w.conn, covers.SCAN, {"caa": caa}, who="alice")
+    assert w.run_once() == "done"
+    return w
+
+
+# --- detection ---------------------------------------------------------------------------------------
+
+
+def test_scan_finds_the_odd_covers_and_offers_candidates(library):
+    s, lib = library
+    w = scan(s)
+    r = rows(w.conn)
+    assert set(r[1]["problems"]) == {"same-image"}
+    assert set(r[2]["problems"]) == {"non-square"} and r[2]["problems"]["non-square"]["detail"] == "1000x500, 2.00"
+    # the same image on albums of other titles; the same title does not count
+    assert r[1]["problems"]["same-image"]["albums"] == [3]
+    assert r[3]["problems"]["same-image"]["albums"] == [1, 4]
+    assert r[4]["problems"]["same-image"]["albums"] == [3]
+    assert set(r[5]["problems"]) == {"no-cover"} and r[5]["problems"]["no-cover"]["detail"] == "none set"
+    assert "oversize" in r[6]["problems"]
+    assert r[2]["state"] == "odd" and r[5]["state"] == "odd"
+    # candidates: the current first, the folder's images with artwork/ first, then the CAA by the release
+    c1 = r[1]["candidates"]
+    assert c1[0]["kind"] == "current" and c1[0]["path"] == "cover.jpg" and c1[0]["width"] == 500
+    local = [c["path"] for c in c1 if c["kind"] == "local"]
+    assert local == ["artwork/disc-edge.jpg", "artwork/front.png", "Scans/back.jpg"]
+    assert next(c for c in c1 if c["path"] == "artwork/disc-edge.jpg")["flag"]
+    assert [c["kind"] for c in c1 if c["kind"].startswith("caa")] == ["caa-release", "caa-group"]
+    assert next(c for c in c1 if c["kind"] == "caa-release")["url"].endswith(f"/release/{RID}/front")
+    # a 2:1 cover is offered cropped to its front panel, both sides
+    crops = [(c["side"], c["width"], c["height"]) for c in r[2]["candidates"] if c["kind"] == "crop"]
+    assert crops == [("left", 500, 500), ("right", 500, 500)]
+    # nothing searches by title: no candidate without a folder path or a release id
+    for row in r.values():
+        for c in row["candidates"][1:]:
+            assert c.get("path") or RID in c.get("url", "") or GID in c.get("url", "")
+    # a scan again changes nothing
+    versions = {k: v["version"] for k, v in r.items()}
+    scan(s)
+    assert {k: v["version"] for k, v in rows(w.conn).items()} == versions
+
+
+class FakeCAA:
+    requests = cached = 0
+
+    def exists(self, url):
+        self.requests += 1
+        return "release-group" in url
+
+
+def test_the_caa_step_flags_a_release_without_a_front(library, monkeypatch):
+    s, _ = library
+    monkeypatch.setattr(covers, "client_for", lambda settings: FakeCAA())
+    w = scan(s, caa=True)
+    r = rows(w.conn)[1]
+    assert r["problems"]["no-caa-front"]["detail"] == "none for the release; the release group has one"
+    kinds = {c["kind"]: c for c in r["candidates"]}
+    assert "caa-release" not in kinds and kinds["caa-group"]["checked"] is True
+    # the next local scan keeps what the CAA said
+    scan(s)
+    assert "no-caa-front" in rows(w.conn)[1]["problems"]
+
+
+def test_head_through_the_client_is_cached(tmp_path):
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            seen.append(self.path)
+            self.send_response(307 if self.path == "/yes" else 404)
+            self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        c = net.Client(user_agent="yamlo-test/0", cache_dir=tmp_path / "cache", sleep=lambda s: None)
+        assert c.exists(url + "/yes") is True and c.exists(url + "/no") is False
+        assert c.exists(url + "/yes") is True and c.exists(url + "/no") is False
+        assert seen == ["/yes", "/no"] and c.cached == 2
+    finally:
+        srv.shutdown()
+
+
+# --- the crop and the new image ----------------------------------------------------------------------
+
+
+def test_crop_geometry_and_the_new_image():
+    assert covers.crop_box(2000, 1000, "left") == (60, 0, 1060, 1000)
+    assert covers.crop_box(2000, 1000, "right") == (1000, 0, 2000, 1000)
+    assert covers.crop_box(1050, 1000, "left") == (60, 0, 1050, 1000)  # never past the edge
+    sleeve = Image.new("RGB", (2000, 1000), (255, 0, 0))
+    sleeve.paste((0, 0, 255), (1000, 0, 2000, 1000))
+    buf = io.BytesIO()
+    sleeve.save(buf, "PNG")
+    for side, colour in (("left", 0), ("right", 2)):
+        out = Image.open(io.BytesIO(covers.prepare(buf.getvalue(), side)))
+        assert out.format == "JPEG" and out.size == (1000, 1000)
+        assert max(range(3), key=lambda i: out.getpixel((500, 500))[i]) == colour
+    big = io.BytesIO()
+    Image.new("RGB", (4000, 3000)).save(big, "PNG")
+    assert Image.open(io.BytesIO(covers.prepare(big.getvalue()))).size == (3000, 2250)
+    small = io.BytesIO()
+    Image.new("RGB", (600, 600)).save(small, "JPEG", quality=80)
+    assert covers.prepare(small.getvalue()) == small.getvalue()  # a JPEG that fits is kept byte for byte
+    with pytest.raises(tasks.Stopped):
+        covers.prepare(b"not an image")
+
+
+# --- apply ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def album(tmp_path):
+    folder = tmp_path / "lib" / "Album"
+    folder.mkdir(parents=True)
+    tracks = []
+    for i in (1, 2):
+        p = folder / f"0{i} t.flac"
+        fixtures.tone(p, 1.0, 440 * i, fixtures.FLAC)
+        tracks.append(p)
+    img(folder / "cover.jpg", 1000, 500, (10, 200, 10))
+    img(folder / "artwork" / "front.png", 600, 600, (10, 10, 200))
+    img(folder / "artwork" / "inlay.png", 700, 700, (200, 200, 10))
+    lib = beets_lib(tmp_path / "library.db",
+                    [{"id": 7, "album": "Album", "art": folder / "cover.jpg", "items": tracks}])  # fmt: skip
+    s = settings_for(tmp_path, beets_library=lib)
+    w = scan(s)
+    return s, w, folder, tracks
+
+
+def apply(w, choice, outcome="done"):
+    tid = covers.queue_apply(w.conn, 7, choice, "alice")
+    assert w.run_once() == outcome, tasks.get(w.conn, tid)["note"]
+    return tid
+
+
+def pictures(p):
+    from mutagen.flac import FLAC
+
+    return FLAC(p).pictures
+
+
+@needs_audio
+def test_apply_keeps_the_old_cover_and_embeds_the_new_one(album):
+    s, w, folder, tracks = album
+    old = (folder / "cover.jpg").read_bytes()
+    hashes = [audio.audio_hash(str(t)) for t in tracks]
+    apply(w, {"kind": "local", "path": "artwork/front.png"})
+    new = (folder / "cover.jpg").read_bytes()
+    assert Image.open(folder / "cover.jpg").format == "JPEG" and Image.open(folder / "cover.jpg").size == (600, 600)
+    assert (folder / "artwork" / "cover (replaced, was the cover).jpg").read_bytes() == old
+    assert (folder / "artwork" / "front.png").exists()  # the source stays
+    for t, h in zip(tracks, hashes, strict=True):
+        pics = pictures(t)
+        assert len(pics) == 1 and pics[0].data == new and pics[0].type == 3
+        assert audio.audio_hash(str(t)) == h
+    writes = w.conn.execute("SELECT detail FROM events WHERE kind = 'write'").fetchall()
+    assert len(writes) == 2 and all(json.loads(e["detail"])["op"] == "cover" for e in writes)
+    r = rows(w.conn)[7]
+    assert r["state"] == "applied" and r["problems"] == {}
+    d = json.loads(r["decision"])
+    assert d["who"] == "alice" and d["problems_at"] == ["non-square"] and d["result"]["embedded"] == 2
+    assert d["result"]["beets_artpath"] == "unchanged"
+    # again: the replaced cover gets a numbered name, nothing is overwritten
+    apply(w, {"kind": "local", "path": "artwork/inlay.png"})
+    assert (folder / "artwork" / "cover (replaced, was the cover) 2.jpg").read_bytes() == new
+    assert not list(folder.glob(".*yamlo*")) and not os.path.exists(os.path.join(s.work_dir, "lock"))
+
+
+@needs_audio
+def test_a_hard_linked_file_stops_the_apply_with_nothing_changed(album, tmp_path):
+    s, w, folder, tracks = album
+    os.link(tracks[1], tmp_path / "seeding.flac")
+    old = (folder / "cover.jpg").read_bytes()
+    data = tracks[0].read_bytes()
+    tid = apply(w, {"kind": "local", "path": "artwork/front.png"}, outcome="stopped")
+    assert "hard-linked" in tasks.get(w.conn, tid)["note"]
+    assert (folder / "cover.jpg").read_bytes() == old and tracks[0].read_bytes() == data
+    assert not list((folder / "artwork").glob("*was the cover*"))
+    d = json.loads(rows(w.conn)[7]["decision"])
+    assert d["outcome"] == "stopped" and "hard-linked" in d["note"]
+
+
+@needs_audio
+def test_clear_takes_the_cover_away_and_keeps_it(album):
+    s, w, folder, tracks = album
+    apply(w, {"kind": "crop", "path": "cover.jpg", "side": "left"})
+    assert len(pictures(tracks[0])) == 1
+    cropped = (folder / "cover.jpg").read_bytes()
+    (folder / "folder.jpg").write_bytes(cropped)  # a cover-named image a music server would take
+    apply(w, {"kind": "clear"})
+    assert not (folder / "cover.jpg").exists() and not (folder / "folder.jpg").exists()
+    assert (folder / "artwork" / "cover (cleared, was the cover).jpg").read_bytes() == cropped
+    assert (folder / "artwork" / "folder (cleared, was the cover).jpg").exists()
+    assert all(pictures(t) == [] for t in tracks)
+    r = rows(w.conn)[7]
+    assert r["state"] == "applied" and set(r["problems"]) == {"no-cover"}  # asked for: not odd
+    d = json.loads(r["decision"])
+    assert d["result"]["cover"] is None and d["result"]["beets_artpath"].startswith("not updated")
+
+
+# --- the API and the image route -----------------------------------------------------------------------
+
+
+def test_the_image_route_serves_only_the_albums_folder(library, tmp_path):
+    s, lib = library
+    scan(s)
+    client = TestClient(create_app(s))
+    outside = tmp_path / "elsewhere"
+    img(outside / "private.jpg", 10, 10)
+    (lib / "One" / "link.jpg").symlink_to(outside / "private.jpg")
+    (lib / "One" / "dir").symlink_to(outside)
+    (lib / "One" / "notes.txt").write_text("x")
+    base = "/api/v1/covers/1/image/"
+    r = client.get(base + "artwork/front.png")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    r = client.get(base + "cover.jpg", params={"size": 100})
+    assert r.status_code == 200 and Image.open(io.BytesIO(r.content)).size == (100, 100)
+    r = client.get("/api/v1/covers/2/image/cover.jpg", params={"size": 200, "crop": "left"})
+    assert Image.open(io.BytesIO(r.content)).size == (200, 200)
+    for path, rule in (("link.jpg", "outside-folder"), ("dir/private.jpg", "outside-folder"),
+                       ("%2E%2E/%2E%2E/elsewhere/private.jpg", "outside-folder"),
+                       ("Scans%2F..%2F..%2F..%2Felsewhere%2Fprivate.jpg", "outside-folder"),
+                       ("notes.txt", "not-an-image"), ("", "outside-folder")):  # fmt: skip
+        r = client.get(base + path)
+        assert r.status_code in (403, 404) and r.json().get("rule") == rule, (path, r.status_code, r.text)
+    page = client.get("/covers")
+    assert page.status_code == 200 and "image/cover.jpg" in page.text and "non-square" in page.text
+
+
+def test_apply_api_versions_tokens_and_choices(library):
+    s, _ = library
+    w = scan(s)
+    client = TestClient(create_app(s))
+    write_tok, read_tok = tokens.create(w.conn, "agent", "write"), tokens.create(w.conn, "reader", "read")
+    url = "/api/v1/covers/2/apply"
+    body = {"kind": "crop", "path": "cover.jpg", "side": "left"}
+    assert client.post(url, json=body).json()["rule"] == "if-match-required"
+    v = client.get("/api/v1/covers/2").json()["version"]
+    r = client.post(url, json=body, headers={"If-Match": str(v + 1)})
+    assert (r.status_code, r.json()["rule"], r.json()["version"]) == (409, "version-changed", v)
+    r = client.post(url, json=body, headers={"If-Match": str(v), "authorization": f"Bearer {read_tok}"})
+    assert r.status_code == 403
+    for bad, rule in (({"kind": "url", "url": "file:///etc/passwd"}, "bad-url"),
+                      ({"kind": "url", "url": "http://127.0.0.1/x.jpg"}, "url-not-public"),
+                      ({"kind": "local", "path": "../One/cover.jpg"}, "outside-folder"),
+                      ({"kind": "local", "path": "cover.jpg"}, "is-the-cover"),
+                      ({"kind": "caa-release"}, "no-release"), ({"kind": "search"}, "bad-choice")):  # fmt: skip
+        r = client.post(url, json=bad, headers={"If-Match": str(v)})
+        assert r.json().get("rule") == rule, (bad, r.text)
+    r = client.post(url, json=body, headers={"If-Match": str(v)}, params={"dry_run": True})
+    assert r.json() == {"dry_run": True, "album_id": 2, "choice": body}
+    # a write token may apply: nothing is deleted
+    r = client.post(url, json=body, headers={"If-Match": str(v), "authorization": f"Bearer {write_tok}"})
+    assert r.status_code == 200
+    t = tasks.get(w.conn, r.json()["task"])
+    assert t["kind"] == covers.APPLY and t["who"] == "token:agent"
+    r = client.post(url, json=body, headers={"If-Match": str(v)})
+    assert r.json()["rule"] == "task-open"
+    # keep is recorded at once
+    v1 = client.get("/api/v1/covers/5").json()["version"]
+    r = client.post("/api/v1/covers/5/apply", json={"kind": "keep"}, headers={"If-Match": str(v1)})
+    assert r.json() == {"kept": 5, "version": v1 + 1}
+    listed = client.get("/api/v1/covers", params={"problem": "no-cover"}).json()
+    assert listed["total"] == 1 and listed["covers"][0]["state"] == "kept"
+    odd = client.get("/api/v1/covers", params={"state": "odd"}).json()
+    assert 5 not in [c["album_id"] for c in odd["covers"]] and 2 in [c["album_id"] for c in odd["covers"]]
+    # the scan route: one at a time
+    assert client.post("/api/v1/covers/scan", json={"caa": False}).status_code == 200
+    assert client.post("/api/v1/covers/scan", json={}).json()["rule"] == "task-open"
+
+
+def test_import_covers_as_decisions(tmp_path):
+    s = settings_for(tmp_path)
+    conn = db.open_db(s.app_db)
+    tsv = tmp_path / "fixed.tsv"
+    tsv.write_text("at\talbum_id\talbum\told_cover\tkept_as\tnew_cover\tresult\n"
+                   "2001-01-01T10:00:00\t9\tA - B\t/m/A/B/cover.jpg\t/m/A/B/artwork/cover (rip proof).jpg"
+                   "\t/m/A/B/cover.jpg\tnew cover, embedded\n"
+                   "x\tnot-a-number\t\t\t\t\t\n")  # fmt: skip
+    assert covers.import_fixed(conn, str(tsv)) == {"rows": 2, "new": 1, "updated": 0, "skipped": 1}
+    assert conn.execute("SELECT COUNT(*) FROM covers").fetchone()[0] == 0
+    covers.import_fixed(conn, str(tsv), apply=True, who="cli")
+    r = conn.execute("SELECT * FROM covers WHERE album_id = 9").fetchone()
+    d = json.loads(r["decision"])
+    assert r["state"] == "applied" and r["path"] == "/m/A/B" and d["source"] == "import"
+    assert d["result"]["note"] == "new cover, embedded"
+    # a second import updates its own rows; a person's later decision stays
+    assert covers.import_fixed(conn, str(tsv))["updated"] == 1
+    covers.keep(conn, 9, "alice")
+    assert covers.import_fixed(conn, str(tsv))["skipped"] == 2
