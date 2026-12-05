@@ -152,11 +152,15 @@ class Beets:
 
     def import_folders(self, folders: list[str], overlay: str = "move", logs: dict[str, str] | None = None,
                        sets: dict[str, str] | None = None, search_ids: list[str] = (), as_is: bool = False,
-                       flat: bool = False, decided: bool = False, log_file: str | None = None):  # fmt: skip
+                       flat: bool = False, decided: bool = False, log_file: str | None = None,
+                       from_library: bool = False):  # fmt: skip
         """`beet -c <overlay> import -q` over the folders. decided: a person's
         (or an auto-pick's) decision, so beets' incremental history must not
-        skip it (-I)."""
+        skip it (-I). from_library: the "folders" are beets queries, and the
+        albums they match are imported again where they are (-L)."""
         args = ["-c", self.overlay(overlay), "import", "-q"]
+        if from_library:
+            args.append("-L")
         if decided:
             args.append("-I")
         if log_file:

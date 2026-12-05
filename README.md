@@ -30,6 +30,11 @@ The Doubles page (`/doubles`)
 shows each release on two or more albums, and each pick refused as already
 in the library, copy beside copy; a person keeps one or all, and the
 quarantine of the rest is a delete a person runs on `/deletes`.
+The Library page (`/library`)
+searches beets' library and re-matches an album to another release in place
+(the track diff first; extras kept with it, audio checked after); Split
+albums (`/split-albums`) lists albums without one album artist and folders
+of several albums, and sets an album artist through the guarded write.
 
 ## Run
 

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo library</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee; --soft: #e8edf8; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423; --soft: #1f2a45; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    a { color: inherit; }
+    input { font: inherit; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+    input.wide { width: 420px; max-width: 100%; }
+    button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13.5px; }
+    td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: normal; }
+    td.n, th.n { text-align: right; }
+    td.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+    tr.pick { cursor: pointer; }
+    tr.pick:hover td, tr.chosen td { background: var(--soft); }
+    .differs { color: var(--bad); }
+    .wrap { overflow-x: auto; }
+    #msg { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Library</h1>
+  <p class="muted"><a href="/">yamlo</a> · beets' library, read-only: search by album artist, album, track artist or folder. An album can be re-matched to another MusicBrainz release: the diff first, then a task that keeps its extras and checks every file's audio after. <a href="/split-albums">Split albums</a></p>
+  <form id="search"><input class="wide" name="query" value="{{ query }}" placeholder="artist, album or part of a path" autofocus> <button>search</button></form>
+  <div id="msg" class="muted"></div>
+  <div class="wrap"><table id="albums"></table></div>
+  <div id="album"></div>
+  <p class="muted">{{ who }}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const secs = (s) => s == null ? "" : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+  function say(text, bad) { msg.textContent = text; msg.className = bad ? "bad" : "muted"; }
+  async function call(url, body) {
+    const r = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.status);
+    return j;
+  }
+  async function search(query) {
+    try {
+      const rows = await call(`/api/v1/library/albums?query=${encodeURIComponent(query)}`);
+      const t = document.getElementById("albums");
+      t.innerHTML = "<tr><th>#</th><th>album artist</th><th>album</th><th>year</th><th class='n'>tracks</th><th>release</th><th>folder</th></tr>" +
+        rows.map((a) => `<tr class="pick" data-id="${a.id}"><td>${a.id}</td><td>${esc(a.albumartist)}</td><td>${esc(a.album)}</td><td>${esc(a.year || "")}</td>` +
+          `<td class="n">${a.tracks}</td><td class="mono">${esc(a.mb_albumid || "")}</td><td class="mono">${esc(a.folder)}</td></tr>`).join("");
+      t.querySelectorAll("tr.pick").forEach((tr) => tr.addEventListener("click", () => show(tr.dataset.id)));
+      say(`${rows.length} albums${rows.length >= 100 ? " (the first 100)" : ""}`);
+    } catch (e) { say(String(e.message || e), true); }
+  }
+  async function show(id) {
+    try {
+      const a = await call(`/api/v1/library/albums/${id}`);
+      document.querySelectorAll("tr.pick").forEach((tr) => tr.classList.toggle("chosen", tr.dataset.id === String(id)));
+      document.getElementById("album").innerHTML = `<h2>${esc(a.albumartist)} – ${esc(a.album)} <span class="muted">album ${a.id}</span></h2>` +
+        `<div class="muted mono">${esc(a.folder)}</div><div class="muted">release ${esc(a.mb_albumid || "none")} · ${a.tracks} tracks</div>` +
+        `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th><th class="n">length</th><th>format</th><th>file</th></tr>` +
+        a.items.map((i) => `<tr><td>${esc(i.disc)}</td><td>${esc(i.track)}</td><td>${esc(i.title)}</td><td>${esc(i.artist)}</td><td>${esc(i.albumartist)}</td>` +
+          `<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
+        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" placeholder="MusicBrainz release id or link"> <button name="diff">show the diff</button> <button name="go" disabled>re-match</button></form><div id="diff"></div>`;
+      const f = document.getElementById("rematch");
+      f.diff.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        try {
+          const d = await call(`/api/v1/library/albums/${id}/rematch?dry_run=true`, { release: f.release.value });
+          document.getElementById("diff").innerHTML = `<p>${esc(d.release.artist)} – ${esc(d.release.title)} (${esc(d.release.date || "")} ${esc(d.release.country || "")}, ${esc(d.release.media.join(" + "))}):` +
+            ` <span class="${d.count.album === d.count.release ? "ok" : "bad"}">${d.count.album} tracks here, ${d.count.release} on the release</span>,` +
+            ` <span class="${d.discs.album === d.discs.release ? "ok" : "bad"}">${d.discs.album} discs here, ${d.discs.release} media</span>,` +
+            ` ${d.titles_differ} titles and ${d.lengths_differ} lengths differ${d.same_release ? " · <b>the album is on this release already</b>" : ""}</p>` +
+            `<div class="wrap"><table><tr><th>#</th><th>here</th><th class="n">length</th><th>release</th><th class="n">length</th><th class="n">Δ s</th></tr>` +
+            d.tracks.map((r) => `<tr><td>${r.n}</td><td class="${r.title_differs ? "differs" : ""}">${r.item ? esc(`${r.item.disc ?? ""}-${r.item.track ?? ""} ${r.item.title}`) : "<span class='bad'>none</span>"}</td>` +
+              `<td class="n">${r.item ? secs(r.item.seconds) : ""}</td><td class="${r.title_differs ? "differs" : ""}">${r.release ? esc(`${r.release.disc}-${r.release.track} ${r.release.title}`) : "<span class='bad'>none</span>"}</td>` +
+              `<td class="n">${r.release ? secs(r.release.seconds) : ""}</td><td class="n ${r.length_differs ? "differs" : ""}">${r.delta ?? ""}</td></tr>`).join("") + "</table></div>";
+          f.go.disabled = false;
+        } catch (e) { say(String(e.message || e), true); }
+      });
+      f.go.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        if (!confirm("Re-match this album to that release? Its files are retagged and may move; extras go with them.")) return;
+        try {
+          const t = await call(`/api/v1/library/albums/${id}/rematch`, { release: f.release.value });
+          say(`task ${t.task} queued`); f.go.disabled = true;
+          document.getElementById("diff").insertAdjacentHTML("beforeend", `<p><a href="/api/v1/tasks/${t.task}">task ${t.task}</a></p>`);
+        } catch (e) { say(String(e.message || e), true); }
+      });
+    } catch (e) { say(String(e.message || e), true); }
+  }
+  const form = document.getElementById("search");
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    history.replaceState(null, "", `?query=${encodeURIComponent(form.query.value)}`);
+    search(form.query.value);
+  });
+  if (form.query.value) search(form.query.value);
+</script>
+</body>
+</html>

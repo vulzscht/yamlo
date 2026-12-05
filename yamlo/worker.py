@@ -33,6 +33,8 @@ from . import (
     intake,  # noqa: F401  (registers the intake kind)
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
+    rematch,  # noqa: F401  (registers the rematch kind)
+    splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)
     tasks,
 )
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)

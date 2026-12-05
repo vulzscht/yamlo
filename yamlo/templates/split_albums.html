@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo split albums</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    a { color: inherit; }
+    input { font: inherit; font-size: 13px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); width: 220px; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13.5px; }
+    td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: normal; }
+    td.n { text-align: right; }
+    td.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+    .wrap { overflow-x: auto; }
+    #msg { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Split albums</h1>
+  <p class="muted"><a href="/">yamlo</a> · <a href="/library">Library</a> · folders a music server shows as several albums: albums without one album artist, folders holding several beets albums, and source folders whose tracks went to two albums. Setting an album artist writes beets' database, then every file through the guarded write.</p>
+  <div id="msg" class="muted"></div>
+
+  <h2>Album artist missing or mixed ({{ r.albumartist|length }})</h2>
+  <div class="wrap"><table>
+    <tr><th>#</th><th>album</th><th>why</th><th>artists</th><th>folder</th><th>set album artist</th></tr>
+    {% for a in r.albumartist %}
+      <tr><td><a href="/library?query={{ a.album }}">{{ a.album }}</a></td><td>{{ a.title }}</td>
+        <td class="bad">{{ a.why|join("; ") }}</td>
+        <td>{% for k, v in a.artists.items() %}{{ k or "(none)" }} ×{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+        <td class="mono">{{ a.folder }}</td>
+        <td><form data-album="{{ a.album }}"><input name="value" value="{{ a.suggestion }}"> <button>set</button></form></td></tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">None.</td></tr>
+    {% endfor %}
+  </table></div>
+
+  <h2>Folders with several albums ({{ r.folders|length }})</h2>
+  <div class="wrap"><table>
+    <tr><th>folder</th><th>albums (id, album artist, title, release, tracks here)</th></tr>
+    {% for f in r.folders %}
+      <tr><td class="mono">{{ f.folder }}</td>
+        <td>{% for a in f.albums %}<div><a href="/library?query={{ a.id }}">{{ a.id }}</a> · {{ a.albumartist or "(no album artist)" }} · {{ a.title }} · <span class="muted">{{ a.mb_albumid or "no release" }}</span> · {{ a.tracks }}</div>{% endfor %}</td></tr>
+    {% else %}
+      <tr><td colspan="2" class="muted">None.</td></tr>
+    {% endfor %}
+  </table></div>
+
+  <h2>Source folders whose tracks went to two albums ({{ (r.parked or [])|length }})</h2>
+  <div class="wrap"><table>
+    <tr><th>source folder</th><th>album folders</th><th>move log</th></tr>
+    {% for p in r.parked or [] %}
+      <tr><td class="mono">{{ p.folder }}</td><td class="mono">{{ p.albums|join("\n") }}</td><td class="muted">{{ p.log }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">None.</td></tr>
+    {% endfor %}
+  </table></div>
+  <p class="muted">{{ who }}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  document.querySelectorAll("form[data-album]").forEach((f) => f.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const id = f.dataset.album;
+    try {
+      const r = await fetch(`/api/v1/library/albums/${id}/albumartist`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: f.elements.namedItem("value").value }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || r.status);
+      msg.textContent = `album ${id}: task ${j.task} queued`; msg.className = "muted";
+      f.querySelector("button").disabled = true;
+    } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
+  }));
+</script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+"""The Library and Split albums pages and their API.
+
+Reading is beets' database, opened read-only (`library`). The writes are
+tasks the worker runs, as the rest of /api/v1: `dry_run=true` says what a
+write would do and writes nothing; a request that makes a task takes an
+`Idempotency-Key`; a refusal is JSON {"detail", "rule"}.
+
+  GET  /api/v1/library/albums?query=          albums by album artist, title,
+                                              track artist or path
+  GET  /api/v1/library/albums/{id}            one album: fields, folder,
+                                              items with their tags and ids
+  POST /api/v1/library/albums/{id}/rematch    {"release"}: a `rematch` task;
+                                              dry_run: the album beside the
+                                              release (titles, lengths,
+                                              counts, discs), no task
+  GET  /api/v1/split-albums                   the split-albums report
+  POST /api/v1/library/albums/{id}/albumartist {"value"}: a `set-albumartist`
+                                              task; dry_run: each item's
+                                              album artist now and after
+
+A re-match moves and tags files but deletes nothing, so an agent's write
+token may ask for one (deletes stay a person's).
+"""
+
+from pathlib import Path
+
+from fastapi import FastAPI, Header, Request
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+
+from . import db, library, rematch, splits
+from .net import NetError
+from .review import Refused
+from .review_web import idempotent
+
+TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
+
+class RematchBody(BaseModel):
+    release: str
+    dry_run: bool = False
+
+
+class AlbumArtistBody(BaseModel):
+    value: str
+    dry_run: bool = False
+
+
+def register(app: FastAPI, settings, status, who) -> None:
+    # beets keeps paths relative to its music directory
+    base = str(settings.library_dir or "")
+
+    def conn():
+        return db.connect(settings.app_db)
+
+    def lib():
+        path = library.db_path(settings)
+        if path is None or not path.is_file():
+            raise Refused("no-library", "beets' library database is not there", 503)
+        return library.connect_ro(path)
+
+    def one(album_id: int) -> dict:
+        c = lib()
+        try:
+            a = library.album(c, album_id, base)
+        finally:
+            c.close()
+        if a is None:
+            raise Refused("no-such-album", f"beets has no album {album_id}", 404)
+        return a
+
+    def not_busy(c, album_id: int) -> None:
+        t = rematch.open_task(c, album_id)
+        if t:
+            raise Refused("task-open", f"task {t['id']} ({t['kind']}) is {t['state']} for album {album_id}", 409)
+
+    @app.get("/library", response_class=HTMLResponse, include_in_schema=False)
+    def library_page(request: Request, query: str = ""):
+        return TEMPLATES.TemplateResponse(request, "library.html", {"query": query, "who": who(request)})
+
+    @app.get("/api/v1/library/albums")
+    def api_albums(query: str = "", limit: int = 100) -> list[dict]:
+        c = lib()
+        try:
+            return library.search(c, query, max(1, min(limit, 1000)), base)
+        finally:
+            c.close()
+
+    @app.get("/api/v1/library/albums/{album_id}")
+    def api_album(album_id: int) -> dict:
+        return one(album_id)
+
+    @app.post("/api/v1/library/albums/{album_id}/rematch")
+    def api_rematch(album_id: int, body: RematchBody, request: Request, dry_run: bool = False,
+                    idempotency_key: str | None = Header(None)) -> dict:  # fmt: skip
+        """The album onto another release, in place: a task (it moves and
+        tags files; extras stay with the album). dry_run: the diff."""
+        rid = rematch.release_id(body.release)
+        if not rid:
+            raise Refused("bad-release", "a MusicBrainz release id or release link", 422)
+        a = one(album_id)
+        if dry_run or body.dry_run:
+            try:
+                rel = rematch.fetch_release(settings, rid)
+            except NetError as e:
+                raise Refused("musicbrainz-unreachable", f"MusicBrainz release {rid}: {e}", 502) from None
+            return {"dry_run": True, **rematch.diff(a, rel)}
+        c = conn()
+        try:
+
+            def create():
+                not_busy(c, album_id)
+                return rematch.queue(c, album_id, rid, who=who(request)), who(request)
+
+            return idempotent(c, idempotency_key, f"POST /library/albums/{album_id}/rematch {rid}", create)
+        finally:
+            c.close()
+
+    @app.get("/split-albums", response_class=HTMLResponse, include_in_schema=False)
+    def split_page(request: Request):
+        return TEMPLATES.TemplateResponse(request, "split_albums.html", {"r": report(True), "who": who(request)})
+
+    def report(moves: bool) -> dict:
+        from .pipeline import work_dir
+
+        path = library.db_path(settings)
+        if path is None or not path.is_file():
+            raise Refused("no-library", "beets' library database is not there", 503)
+        work = work_dir(settings) if moves and (settings.work_dir or settings.music_root) else None
+        return splits.report(path, work, base)
+
+    @app.get("/api/v1/split-albums")
+    def api_splits(moves: bool = True) -> dict:
+        """Albums without one album artist, folders of several albums, and
+        (moves=true) source folders whose files went to two albums."""
+        return report(moves)
+
+    @app.post("/api/v1/library/albums/{album_id}/albumartist")
+    def api_albumartist(album_id: int, body: AlbumArtistBody, request: Request, dry_run: bool = False,
+                        idempotency_key: str | None = Header(None)) -> dict:  # fmt: skip
+        """One album artist on every item: beets, then each file through the
+        guarded write (a task). dry_run: each item's album artist now."""
+        value = body.value.strip()
+        if not value:
+            raise Refused("bad-value", "an album artist is needed", 422)
+        a = one(album_id)
+        if dry_run or body.dry_run:
+            return {"dry_run": True, "album": album_id, "value": value, "now": a.get("albumartist"),
+                    "items": [{"id": i["id"], "path": i["path"], "albumartist": i.get("albumartist"),
+                               "changes": (i.get("albumartist") or "") != value} for i in a["items"]]}  # fmt: skip
+        c = conn()
+        try:
+
+            def create():
+                not_busy(c, album_id)
+                return splits.queue_set(c, album_id, value, who=who(request)), who(request)
+
+            return idempotent(c, idempotency_key, f"POST /library/albums/{album_id}/albumartist {value}", create)
+        finally:
+            c.close()
