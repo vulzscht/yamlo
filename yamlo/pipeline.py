@@ -528,6 +528,7 @@ def make_beets(settings, music_root: str, plugins: list[str] | None = None):
         torrents_dir=str(settings.torrents_dir or ""),
         plugins=plugins,
         library_db=str(settings.beets_library) if own else "",
+        statefile=str(getattr(settings, "beets_statefile", None) or ""),
     )
 
 
