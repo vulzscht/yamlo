@@ -17,6 +17,9 @@
     .ok { color: var(--ok); }
     .tabs a { margin-right: 10px; }
     .tabs a.on { font-weight: 600; text-decoration: none; }
+    .spectra { margin-top: 8px; }
+    .spectra figure { margin: 6px 0; }
+    .spectra figcaption { font-size: 13px; color: var(--muted); }
     .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
     .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
     button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
@@ -83,6 +86,12 @@
       </table></div>
       {% if d.better %}<div class="ok">better: <b>{{ d.better.id }}</b> · {{ d.better.why|join("; ") }}</div>{% else %}<div class="muted">{{ d.compare_note|join("; ") }}</div>{% endif %}
       {% endif %}
+      <div class="spectra" data-id="{{ d.id }}" data-copies='{{ d.copies|map(attribute="id")|list|tojson }}'>
+        spectrograms of track <input type="number" min="1" max="{{ d.copies|map(attribute='tracks')|min }}" value="1" style="width:4em">
+        <button data-spectra="1">show</button>
+        <span class="muted">every copy's same track, one above the other: a lossy source is a flat edge across the track (16 to 20 kHz), a CD rip reaches 20 to 22 kHz</span>
+        <div class="imgs"></div>
+      </div>
       <div class="actions">
         {% if d.state in ("open", "ready", "hold", "decided", "kept") %}<button data-keep="all">keep all</button>{% endif %}
         {% if d.state in ("decided", "ready") %}<button data-quarantine="1">plan the quarantine</button>{% endif %}
@@ -118,6 +127,23 @@
     const card = b.closest(".card");
     try { await send("POST", `/api/v1/doubles/${card.dataset.id}/quarantine`); location.href = "/deletes"; }
     catch (e) { fail(e); }
+  }));
+  document.querySelectorAll("button[data-spectra]").forEach((b) => b.addEventListener("click", () => {
+    const box = b.closest(".spectra");
+    const track = box.querySelector("input").value;
+    const out = box.querySelector(".imgs");
+    out.replaceChildren();
+    for (const id of JSON.parse(box.dataset.copies)) {
+      const fig = document.createElement("figure");
+      const cap = document.createElement("figcaption");
+      cap.textContent = `${id} · track ${track}`;
+      const img = document.createElement("img");
+      img.loading = "lazy"; img.alt = cap.textContent; img.style.maxWidth = "100%";
+      img.src = `/api/v1/doubles/${box.dataset.id}/spectrum?copy=${encodeURIComponent(id)}&track=${encodeURIComponent(track)}`;
+      img.onerror = () => { cap.textContent += " · could not be drawn"; };
+      fig.append(cap, img);
+      out.append(fig);
+    }
   }));
   document.querySelectorAll("button[data-compare]").forEach((b) => b.addEventListener("click", async () => {
     const card = b.closest(".card");

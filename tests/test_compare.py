@@ -274,3 +274,51 @@ def test_compare_of_a_missing_row_is_refused(tmp_path):
     os.makedirs(s.beets_dir, exist_ok=True)
     with pytest.raises(tasks.Stopped):
         doubles.compare_rows(db.open_db(s.app_db), s, 99)
+
+
+def test_a_spectrogram_frame_has_its_scale_and_the_lowpass_line():
+    import io
+
+    from PIL import Image
+
+    from yamlo import spectrum
+
+    blank = io.BytesIO()
+    Image.new("RGB", (spectrum.W, spectrum.H), (0, 0, 0)).save(blank, "PNG")
+    out = Image.open(io.BytesIO(spectrum.frame(blank.getvalue(), 44100, "album:1  track 1 of 2", 16000.0)))
+    assert out.size == (spectrum.W + spectrum.LEFT + 8, spectrum.H + spectrum.TOP + 8)
+    y = spectrum.TOP + round(spectrum.H * (1 - 16000 / 22050))
+    assert out.getpixel((spectrum.LEFT + 10, y)) == (255, 60, 60)
+    plain = Image.open(io.BytesIO(spectrum.frame(blank.getvalue(), 44100, "album:1", None)))
+    assert plain.getpixel((spectrum.LEFT + 10, y)) == (0, 0, 0)
+
+
+@needs_tools
+def test_the_spectrum_endpoint_draws_one_track_of_one_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    os.makedirs(tmp_path / "tmp")
+    s = make_settings(tmp_path)
+    conn = db.open_db(s.app_db)
+    lib = lib_of(s)
+    L = s.library_dir / "Band"
+    a = add(lib, tones(L / "2002 - Four", "flac", fixtures.FLAC), M[4])
+    add(lib, tones(L / "2002 - Four [B]", "flac", fixtures.FLAC, (660, 770)), M[4])
+    doubles.plan(conn, s)
+    row = conn.execute("SELECT * FROM doubles WHERE mbid = ?", (M[4],)).fetchone()
+    copies = json.loads(row["copies"])
+    copies[0]["checks"] = {"audio": {"track_cutoffs": [16000.0, None]}}
+    conn.execute("UPDATE doubles SET copies = ? WHERE id = ?", (json.dumps(copies), row["id"]))
+    client = TestClient(create_app(s))
+    url = f"/api/v1/doubles/{row['id']}/spectrum"
+    r = client.get(url, params={"copy": f"album:{a.id}", "track": 1}, headers=ME)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "image/png" and r.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(os.listdir(tmp_path / "tmp" / "yamlo-spectra")) == 1
+    assert client.get(url, params={"copy": f"album:{a.id}", "track": 1}, headers=ME).content == r.content  # cached
+    assert client.get(url, params={"copy": f"album:{a.id}", "track": 3}, headers=ME).status_code == 404
+    assert client.get(url, params={"copy": "album:999", "track": 1}, headers=ME).status_code == 404
+    page = client.get("/doubles?state=open", headers=ME).text
+    assert 'data-spectra="1"' in page and f"album:{a.id}" in page

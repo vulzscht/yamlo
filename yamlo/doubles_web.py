@@ -7,17 +7,19 @@ review card. Moving a dropped copy into the quarantine is a planned delete
 (`doubles-quarantine`) that a person runs on /deletes (rule 5).
 """
 
+import json
 from pathlib import Path
 
 from fastapi import FastAPI, Header, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import db, doubles, tasks
+from . import compare, db, doubles, spectrum, tasks
 from .review import Refused
 from .review_web import idempotent, if_match
 
+IMG_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"}
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
@@ -132,6 +134,30 @@ def register(app: FastAPI, settings, status, who) -> None:
                               lambda: (tasks.enqueue(c, "doubles-plan", args, who=name), name))  # fmt: skip
         finally:
             c.close()
+
+    @app.get("/api/v1/doubles/{row_id}/spectrum")
+    def api_spectrum(row_id: int, copy: str, track: int = 1) -> Response:
+        """One track's spectrogram (PNG) of one copy: time across, 0 Hz to
+        Nyquist up, a red line at the low-pass the comparison found in it.
+        Tracks count from 1 in disc and track order."""
+        c = conn()
+        try:
+            row = read(c, row_id)
+        finally:
+            c.close()
+        d = next((x for x in json.loads(row["copies"] or "[]") if x.get("id") == copy), None)
+        if d is None:
+            raise Refused("no-such-copy", f"double {row_id} has no copy {copy}", 404)
+        paths = compare.track_paths(doubles.open_library(settings), d)
+        if not 1 <= track <= len(paths):
+            raise Refused("no-such-track", f"{copy} has {len(paths)} tracks", 404)
+        cuts = ((d.get("checks") or {}).get("audio") or {}).get("track_cutoffs") or []
+        cutoff = cuts[track - 1] if track - 1 < len(cuts) else None
+        try:
+            data = spectrum.render(paths[track - 1], f"{copy}  track {track} of {len(paths)}", cutoff)
+        except Exception:  # noqa: BLE001 -- ffmpeg's or Pillow's failure on one file
+            raise Refused("unreadable", "the track cannot be drawn", 415) from None
+        return Response(data, media_type="image/png", headers=IMG_HEADERS)
 
     @app.post("/api/v1/doubles/compare")
     def api_compare(request: Request, body: CompareBody | None = None,

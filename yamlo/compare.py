@@ -346,6 +346,7 @@ def album_facts(tracks: list[dict], fmt: str) -> dict:
             "clipped": sum(t["clipped"] for t in tracks), "seconds": round(sum(t["seconds"] for t in tracks)),
             "peak": max((t["peak"] for t in tracks), default=0), "decode_errors": sum(t["errors"] for t in tracks),
             "cutoff_tracks": len(cuts), "cutoff_khz": round(min(cuts) / 1000, 2) if cuts else None,
+            "track_cutoffs": [t.get("cutoff") for t in tracks],
             "lossy_source": bool(lossless and cuts and len(cuts) * 2 >= len(tracks))}  # fmt: skip
 
 
