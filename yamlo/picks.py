@@ -1175,6 +1175,11 @@ def step_undo(run: tasks.Run) -> dict:
                    holder=_holder(run), task_id=run.id)  # fmt: skip
     except (UndoRefused, KeyError, ValueError, Stop) as e:
         raise tasks.Stopped(f"undo refused: {e}") from None
+    # the album's rows in beets' database go only on a person's click: a
+    # planned delete on the Deletes page, instead of a command to type
+    from . import deletes
+
+    out["delete"] = deletes.plan_quietly(run.conn, run.settings, "library-remove", out["album"], run.task["who"])
     return {k: v for k, v in out.items() if k != "moves"}
 
 

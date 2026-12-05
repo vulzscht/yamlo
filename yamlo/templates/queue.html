@@ -113,9 +113,10 @@
 
   <h2>Done lately</h2>
   <div class="wrap"><table>
-    <tr><th>artist</th><th>status</th><th>note</th><th>when</th></tr>
+    <tr><th>artist</th><th>status</th><th>note</th><th>when</th><th></th></tr>
     {% for a in q.recent %}
-      <tr><td>{{ a.name }}</td><td class="{{ 'ok' if a.status == 'imported' else '' }}">{{ a.status }}</td><td class="muted">{{ a.note }}</td><td class="muted">{{ a.updated }}</td></tr>
+      <tr><td>{{ a.name }}</td><td class="{{ 'ok' if a.status == 'imported' else '' }}">{{ a.status }}</td><td class="muted">{{ a.note }}</td><td class="muted">{{ a.updated }}</td>
+        <td>{% if a.status in ('imported', 'parked') %}<button data-act="plan-free" data-artist="{{ a.name }}">plan freeing originals</button>{% endif %}</td></tr>
     {% endfor %}
   </table></div>
 
@@ -144,6 +145,11 @@
         await call("PUT", "/api/v1/loop", { on: d.on === "true" });
       } else if (d.act === "scan") {
         await call("POST", "/api/v1/scan");
+      } else if (d.act === "plan-free") {
+        await call("POST", "/api/v1/deletes/plan", { kind: "free-originals", target: d.artist });
+        msg.textContent = `Planned; the list shows on the Deletes page once the worker made it.`;
+        msg.className = "ok";
+        return;
       }
       location.reload();
     } catch (e) {

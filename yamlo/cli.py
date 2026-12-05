@@ -10,6 +10,7 @@ from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
     db,
+    deletes,  # noqa: F401  (registers the delete kinds)
     picks,  # noqa: F401  (registers the import-picks kind)
     tasks,
 )
