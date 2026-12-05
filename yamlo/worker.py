@@ -24,6 +24,7 @@ from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
     db,
+    deletes,  # noqa: F401  (registers the delete kinds)
     picks,  # noqa: F401  (registers the import-picks kind)
     tasks,
 )
@@ -160,9 +161,31 @@ class Worker:
             return None
         return tasks.enqueue(self.conn, "artist", {"artist": row["name"]}, who="loop")
 
+    def due(self) -> list[int]:
+        """Tasks of the schedules whose time came (one per schedule while
+        its last one is still open)."""
+        out = []
+        now = datetime.now(UTC)
+        for s in self.conn.execute("SELECT * FROM schedules WHERE enabled = 1").fetchall():
+            last = datetime.fromisoformat(s["last_run"]) if s["last_run"] else None
+            if last is not None and now - last < timedelta(minutes=s["every_minutes"]):
+                continue
+            if s["task_kind"] not in tasks.KINDS:
+                continue
+            open_ = self.conn.execute(
+                "SELECT 1 FROM tasks WHERE kind = ? AND state IN ('queued', 'running')", (s["task_kind"],)
+            ).fetchone()
+            if open_:
+                continue
+            args = json.loads(s["args"] or "{}")
+            out.append(tasks.enqueue(self.conn, s["task_kind"], args, who=f"schedule:{s['name']}"))
+            self.conn.execute("UPDATE schedules SET last_run = ? WHERE name = ?", (db.now(), s["name"]))
+        return out
+
     def run_once(self) -> str | None:
         self.heartbeat()
         self.recover()
+        self.due()
         task = self.claim()
         if task is None and self.next_artist() is not None:
             task = self.claim()

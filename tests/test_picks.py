@@ -201,17 +201,28 @@ def test_undo_and_reimport_run_as_tasks_in_the_worker(tmp_path):
     assert w.run_once() == "done"
     res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])
     assert res["tracks"] == 3 and "beet remove" in res["beet_remove"] and "moves" not in res
+    undo_res = res
     ev = w.conn.execute("SELECT who, detail FROM events WHERE kind = 'pick undone' AND task_id = ?", (tid,)).fetchone()
     assert ev["who"] == "alice" and json.loads(ev["detail"])["beet_remove"] == res["beet_remove"]
     assert len(audio_under(folder)) == 3 and status(w.conn, aid) == "waiting"
     assert lock_holder(str(work)) == ""
+    # the undo planned the removal of the album's rows from beets: a delete
+    # waiting for a person on the Deletes page
+    from yamlo import deletes
+
+    planned = deletes.get(w.conn, undo_res["delete"])
+    assert planned["kind"] == "library-remove" and planned["state"] == "planned"
+    assert len(json.loads(planned["plan"])["rows"]) == 1
     # beets still lists the album: the reimport task says what a person runs first
     tid = picks.queue_card(w.conn, "reimport", aid, who="alice", plugins=OFFLINE)
     assert w.run_once() == "done"
     res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])
     assert res["waiting_for"].startswith("BEETSDIR=") and "task" not in res
-    rm = subprocess.run(res["waiting_for"], shell=True, capture_output=True, text=True)
-    assert rm.returncode == 0, rm.stderr
+    # the person runs the planned delete instead of typing the command
+    deletes.queue_run(w.conn, planned["id"], "alice")
+    assert w.run_once() == "done"
+    ran = deletes.get(w.conn, planned["id"])
+    assert (ran["state"], ran["ran_by"]) == ("ran", "alice"), dict(ran)
     tid = picks.queue_card(w.conn, "reimport", aid, who="alice", plugins=OFFLINE, sets={"wave": "test"})
     assert w.run_once() == "done"
     res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])

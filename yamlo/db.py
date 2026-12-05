@@ -141,6 +141,62 @@ MIGRATIONS = [
         revoked TEXT
     );
     """,
+    # 6: phase 4 -- deletes a person runs (planned first, with their exact
+    # list), doubles and their decisions, the cover review, and schedules
+    """
+    CREATE TABLE deletes (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        plan TEXT NOT NULL DEFAULT '{}',
+        files INTEGER NOT NULL DEFAULT 0,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'planned'
+            CHECK (state IN ('planned', 'running', 'ran', 'failed', 'cancelled', 'nothing')),
+        planned_by TEXT NOT NULL DEFAULT '',
+        planned_at TEXT NOT NULL,
+        ran_by TEXT NOT NULL DEFAULT '',
+        ran_at TEXT,
+        result TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX deletes_state ON deletes (state, id);
+    CREATE TABLE doubles (
+        id INTEGER PRIMARY KEY,
+        mbid TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'plan',
+        copies TEXT NOT NULL DEFAULT '[]',
+        verdict TEXT NOT NULL DEFAULT '',
+        keep TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        decision TEXT NOT NULL DEFAULT '{}',
+        decided_by TEXT NOT NULL DEFAULT '',
+        decided_at TEXT,
+        state TEXT NOT NULL DEFAULT 'open',
+        version INTEGER NOT NULL DEFAULT 1,
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX doubles_mbid ON doubles (mbid);
+    CREATE INDEX doubles_state ON doubles (state);
+    CREATE TABLE covers (
+        album_id INTEGER PRIMARY KEY,
+        path TEXT NOT NULL DEFAULT '',
+        problems TEXT NOT NULL DEFAULT '[]',
+        candidates TEXT NOT NULL DEFAULT '[]',
+        decision TEXT NOT NULL DEFAULT '{}',
+        state TEXT NOT NULL DEFAULT 'open',
+        version INTEGER NOT NULL DEFAULT 1,
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX covers_state ON covers (state);
+    CREATE TABLE schedules (
+        name TEXT PRIMARY KEY,
+        task_kind TEXT NOT NULL,
+        args TEXT NOT NULL DEFAULT '{}',
+        every_minutes INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run TEXT
+    );
+    """,
 ]
 
 
