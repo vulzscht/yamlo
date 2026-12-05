@@ -11,6 +11,8 @@ from . import (
     artists,  # noqa: F401  (registers the scan kind)
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
+    intake,  # noqa: F401  (registers the intake kind)
+    navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
     tasks,
 )

@@ -10,6 +10,9 @@
 - A person's stop request ends the task between steps, as `stopped`.
 - With the loop on (app setting `loop`), an idle worker queues the
   smallest queued artist.
+- Schedules (table `schedules`) queue their task when its time comes. The
+  built-in ones are seeded at the worker's start (`ensure_schedules`),
+  switched on or off by the deployment's settings.
 """
 
 import json
@@ -25,6 +28,8 @@ from . import (
     artists,  # noqa: F401  (registers the scan kind)
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
+    intake,  # noqa: F401  (registers the intake kind)
+    navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
     tasks,
 )
@@ -32,6 +37,24 @@ from .identify import task as _identify_task  # noqa: F401  (registers the ident
 from .settings import Settings
 
 log = logging.getLogger("yamlo.worker")
+
+# the built-in schedules: name -> (task kind, every so many minutes, whether
+# the settings let it run)
+SCHEDULES = {
+    "intake": (intake.KIND, intake.SCHEDULE_MINUTES, intake.configured),
+}
+
+
+def ensure_schedules(conn: sqlite3.Connection, settings: Settings) -> None:
+    """Each built-in schedule has its row; enabled exactly when the settings
+    it needs are there (the deployment's settings switch it). A row's
+    interval and last run stay as they are."""
+    for name, (kind_name, every, ready) in SCHEDULES.items():
+        conn.execute(
+            """INSERT INTO schedules (name, task_kind, args, every_minutes, enabled) VALUES (?, ?, '{}', ?, ?)
+               ON CONFLICT (name) DO UPDATE SET enabled = excluded.enabled""",
+            (name, kind_name, every, 1 if ready(settings) else 0),
+        )
 
 
 class Worker:
@@ -196,6 +219,7 @@ class Worker:
     def run_forever(self) -> None:
         signal.signal(signal.SIGTERM, lambda *_: self.stop.set())
         signal.signal(signal.SIGINT, lambda *_: self.stop.set())
+        ensure_schedules(self.conn, self.settings)
         log.info("worker %s started", self.name)
         while not self.stop.is_set():
             if self.run_once() is None:

@@ -12,6 +12,11 @@ What it guarantees, or refuses with `WriteRefused`:
   scanner, which skips files whose mtime did not change, sees the edit.
 
 Each write is reported to an optional `log` callback as one event.
+
+The one exception: the Lidarr intake's deferred write (yamlo.intake), which
+writes through beets' `try_write` once no file under the downloads folder
+shares the file's inode (the torrent is gone; the link to Lidarr's media
+folder remains, so the link-count rule here would never let it through).
 """
 
 import os
