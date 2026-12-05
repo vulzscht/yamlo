@@ -14,7 +14,10 @@ no result for.
 
 By the pick's kind:
   release   a MusicBrainz release. Already in beets' library and not an
-            upgrade: `double`. A rip in disc folders, or a release of
+            upgrade: `double` (unless the task has `keep_double`: a person
+            kept this copy on the Doubles page, so the card is taken though
+            refused before, and beets runs with the doubles guard off,
+            overlay `kept`). A rip in disc folders, or a release of
             several media, is matched medium by medium (`media.map_discs`,
             `map_sequence`), tagged from those media and imported as it is;
             otherwise `beet import --search-id` with the picked overlay.
@@ -304,6 +307,9 @@ class Ctx:
     task_id: int | None = None
     sets: dict | None = None
     client: Client | None = None
+    # a person kept this copy of a release the library has (the Doubles
+    # page): the doubles guard is off for the import
+    keep_double: bool = False
 
     def net(self) -> Client:
         if self.client is None:
@@ -363,7 +369,8 @@ def run_import(ctx: Ctx, pl: Place, folder: str, picked: str, back=(), search_id
     flat = any(d != folder for d in before)
     allsets = {"picked": picked, "wave_folder": pl.artist, **(ctx.sets or {}), **(sets or {})}
     os.makedirs(pl.bdir, exist_ok=True)
-    r = ctx.beets.import_folders([folder], overlay="picked", logs=pl.logs(), sets=allsets,
+    overlay = "kept" if ctx.keep_double else "picked"
+    r = ctx.beets.import_folders([folder], overlay=overlay, logs=pl.logs(), sets=allsets,
                                  search_ids=[search_id] if search_id else [], as_is=as_is, flat=flat,
                                  decided=True, log_file=logfile)  # fmt: skip
     _say(pl, [f"[{now()}] import {folder} ({picked}){' as is' if as_is else ''}", *(r.stdout + r.stderr).splitlines()])
@@ -655,7 +662,7 @@ def release_import(ctx: Ctx, pl: Place, folder: str, mbid: str, back=()) -> tupl
         cmd = beet_remove(ctx.beets, gone[0]["dir"])
         return "failed", 0, (f"beets still lists album {gone[0]['id']} of this release, whose files are not there:"
                              f" a person runs `{cmd}`, then it is imported again")  # fmt: skip
-    if have and not all(a["upgrade"] for a in have):
+    if have and not all(a["upgrade"] for a in have) and not ctx.keep_double:
         return "double", 0, "already in the library: " + "; ".join(f"album {a['id']} {a['dir']}" for a in have)
     discs = disc_folders(tree(folder))
     if discs:
@@ -895,8 +902,10 @@ def card(conn, album_id: str):
     return row
 
 
-def select(conn, ids: list[str] | None) -> tuple[list, dict[str, str]]:
-    """(cards to import, {card id: why not} for the ids given that are not)."""
+def select(conn, ids: list[str] | None, keep_double: bool = False) -> tuple[list, dict[str, str]]:
+    """(cards to import, {card id: why not} for the ids given that are not).
+    keep_double: a card refused as a double is taken too (a person kept it
+    on the Doubles page); only cards named by id."""
     if not ids:
         rows = conn.execute(CARD_SQL + " WHERE a.status = 'picked' AND p.kind != 'skip' ORDER BY a.folder").fetchall()
         return rows, {}
@@ -907,7 +916,7 @@ def select(conn, ids: list[str] | None) -> tuple[list, dict[str, str]]:
             skipped[i] = "no such card"
         elif not row["kind"] or row["kind"] == "skip":
             skipped[i] = "no release picked"
-        elif row["status"] in DONE:
+        elif row["status"] in DONE and not (keep_double and row["status"] == "double"):
             skipped[i] = f"{row['status']} already: undo it first"
         else:
             out.append(row)
@@ -955,14 +964,15 @@ def setup(run: tasks.Run, first: str) -> None:
         beets = make_beets(s, str(s.music_root or ""), run.args.get("plugins"))
     except Stop as e:
         raise tasks.Stopped(str(e)) from None
-    run.ctx["picks"] = Ctx(run.conn, s, beets, run.id, dict(run.args.get("sets") or {}))
+    run.ctx["picks"] = Ctx(run.conn, s, beets, run.id, dict(run.args.get("sets") or {}),
+                           keep_double=bool(run.args.get("keep_double")))  # fmt: skip
 
 
 def step_import(run: tasks.Run) -> dict:
     ctx: Ctx = run.ctx["picks"]
     conn = run.conn
     done = {r["album_id"] for r in conn.execute("SELECT album_id FROM results WHERE task_id = ?", (run.id,))}
-    cards, skipped = select(conn, run.args.get("albums"))
+    cards, skipped = select(conn, run.args.get("albums"), keep_double=ctx.keep_double)
     groups = groups_of([c for c in cards if c["id"] not in done])
     counts: Counter = Counter()
     for i, group in enumerate(groups):

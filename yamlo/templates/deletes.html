@@ -42,13 +42,19 @@
       <b>{{ d.kind }}</b> · {{ d.target }} · {{ d.files }} files · {{ "%.2f"|format(d.bytes / 1e9) }} GB
       <div class="muted">planned {{ d.planned_at }}{% if d.planned_by %} by {{ d.planned_by }}{% endif %} · {{ d.summary }}</div>
       {% for c in d.checks %}<div class="{{ 'bad' if 'not verified' in c or 'stays' in c else 'muted' }}">· {{ c }}</div>{% endfor %}
-      <details><summary>the list</summary><pre>{% for f in d.files_list %}{{ "%10d"|format(f.size) }}  {{ f.path }}
+      <details><summary>the list</summary><pre>{% for m in d.moves_list %}move ({{ m.why }}, {{ "%.2f"|format(m.bytes / 1e9) }} GB): {{ m.from }}
+                 -> {{ m.to }}
+{% endfor %}{% for f in d.files_list %}{{ "%10d"|format(f.size) }}  {{ f.path }}
 {% endfor %}{% if d.more %}... {{ d.more }} more files
 {% endif %}{% for r in d.rows_list %}beets album {{ r.album_id }}: {{ r.albumartist }} - {{ r.album }}  {{ r.path }}
 {% endfor %}{% for x in d.dirs_list %}folder (if empty): {{ x }}
 {% endfor %}</pre></details>
       <div class="actions">
+        {% if d.moves_list %}
+        <button class="danger" data-run="{{ d.id }}" data-verb="Move to the quarantine, and remove from beets" data-label="{{ d.kind }} {{ d.target }}: {{ d.moves_list|length }} album folders">move these folders</button>
+        {% else %}
         <button class="danger" data-run="{{ d.id }}" data-label="{{ d.kind }} {{ d.target }}: {{ d.files }} files, {{ '%.2f'|format(d.bytes / 1e9) }} GB">delete this list</button>
+        {% endif %}
         <button data-cancel="{{ d.id }}">cancel the plan</button>
       </div>
     </div>
@@ -80,7 +86,7 @@
     return j;
   }
   document.querySelectorAll("button[data-run]").forEach((b) => b.addEventListener("click", async () => {
-    if (!confirm(`Delete for good: ${b.dataset.label}?`)) return;
+    if (!confirm(`${b.dataset.verb || "Delete for good"}: ${b.dataset.label}?`)) return;
     try { await call(`/api/v1/deletes/${b.dataset.run}/run`); location.reload(); }
     catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
   }));

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo doubles</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    .tabs a { margin-right: 10px; }
+    .tabs a.on { font-weight: 600; text-decoration: none; }
+    .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+    .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
+    td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: normal; }
+    td.n { text-align: right; }
+    td.dir { word-break: break-all; font-size: 13px; }
+    tr.keep td:first-child { font-weight: 600; }
+    .wrap { overflow-x: auto; }
+    #msg { min-height: 1.5em; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Doubles</h1>
+  <p class="muted"><a href="/">yamlo</a> · one MusicBrainz release on two or more albums, and picks refused as already in the library. Keep one copy or all; the copies that go move to the quarantine only when a person runs that on <a href="/deletes">Deletes</a>.</p>
+  <p class="tabs">{% for s, n in counts.items() %}<a href="/doubles?state={{ s }}" class="{{ 'on' if s == state else '' }}">{{ s }} {{ n }}</a>{% endfor %}
+    · <button id="plan">plan the doubles again</button></p>
+  <div id="msg" class="muted"></div>
+
+  {% for d in rows %}
+    <div class="card" data-id="{{ d.id }}" data-version="{{ d.version }}">
+      <b>{{ d.title or d.mbid }}</b>
+      · <a href="https://musicbrainz.org/release/{{ d.mbid }}">{{ d.mbid }}</a>
+      · {{ d.source }} · <span class="{{ 'bad' if d.state == 'open' else 'muted' }}">{{ d.verdict }} · {{ d.state }}</span>
+      {% if d.note %}<div class="muted">{{ d.note }}</div>{% endif %}
+      {% if d.decision.keep %}<div class="ok">decided by {{ d.decided_by or "?" }}: keep {{ d.decision.keep|join(", ") }}{% if d.decision.drop %}; drop {{ d.decision.drop|join(", ") }}{% endif %}{% if d.decision.import_task %}; import task {{ d.decision.import_task }}{% endif %}</div>{% endif %}
+      <div class="wrap"><table>
+        <tr><th>copy</th><th>source</th><th>format</th><th>bits / rate</th><th class="n">tracks</th><th class="n">audio in suggested</th><th>folder</th><th>verdict</th><th></th></tr>
+        {% for c in d.copies %}
+          <tr class="{{ 'keep' if c.id == d.keep else '' }}">
+            <td>{{ c.id }}{% if c.id == d.keep %} <span class="muted">(suggested)</span>{% endif %}</td>
+            <td>{{ c.source }}</td>
+            <td>{{ c.formats or "?" }}</td>
+            <td>{{ c.rate }}</td>
+            <td class="n">{{ c.tracks }}</td>
+            <td class="n">{% if c.match is not none %}{{ c.match }} / {{ c.tracks }}{% endif %}</td>
+            <td class="dir">{{ c.dir }}{% if c.quarantined_to %}<br><span class="muted">now {{ c.quarantined_to }}{% if c.freed %} (freed){% endif %}</span>{% endif %}</td>
+            <td>{{ c.verdict }}{% if c.note %} <span class="muted">{{ c.note }}</span>{% endif %}</td>
+            <td>{% if d.state in ("open", "ready", "hold", "decided", "kept") %}<button data-keep="{{ c.id }}">keep this</button>{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </table></div>
+      <div class="actions">
+        {% if d.state in ("open", "ready", "hold", "decided", "kept") %}<button data-keep="all">keep all</button>{% endif %}
+        {% if d.state in ("decided", "ready") %}<button data-quarantine="1">plan the quarantine</button>{% endif %}
+      </div>
+    </div>
+  {% else %}
+    <p class="muted">None {{ state }}.</p>
+  {% endfor %}
+  <p class="muted">{{ who }}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  function fail(e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
+  async function send(method, url, body, version) {
+    const headers = { "content-type": "application/json" };
+    if (version) headers["if-match"] = version;
+    const r = await fetch(url, { method, headers, body: JSON.stringify(body || {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.status);
+    return j;
+  }
+  document.querySelectorAll("button[data-keep]").forEach((b) => b.addEventListener("click", async () => {
+    const card = b.closest(".card");
+    const keep = b.dataset.keep === "all" ? "all" : [b.dataset.keep];
+    try {
+      const j = await send("PUT", `/api/v1/doubles/${card.dataset.id}/decision`, { keep }, card.dataset.version);
+      msg.textContent = (j.actions || []).join("; ") || "decided"; msg.className = "ok";
+      setTimeout(() => location.reload(), 1200);
+    } catch (e) { fail(e); }
+  }));
+  document.querySelectorAll("button[data-quarantine]").forEach((b) => b.addEventListener("click", async () => {
+    const card = b.closest(".card");
+    try { await send("POST", `/api/v1/doubles/${card.dataset.id}/quarantine`); location.href = "/deletes"; }
+    catch (e) { fail(e); }
+  }));
+  document.getElementById("plan").addEventListener("click", async () => {
+    try { const j = await send("POST", "/api/v1/doubles/plan"); msg.textContent = `task ${j.task} queued`; msg.className = "ok"; }
+    catch (e) { fail(e); }
+  });
+</script>
+</body>
+</html>
