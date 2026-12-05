@@ -1,5 +1,5 @@
 """yamlo web | worker | migrate | task <kind> | fixtures <dir> | artist <folder> |
-import-tracker <dir> | import-review <dir> | import-covers <fixed.tsv>"""
+import-tracker <dir> | import-review <dir> | import-covers <fixed.tsv> | import-doubles <dir>"""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from . import (
     covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
+    doubles,  # noqa: F401  (registers doubles-plan and the doubles delete kinds)
     intake,  # noqa: F401  (registers the intake kind)
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
@@ -48,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("import-covers", help="an earlier tool's cover log (fixed.tsv) as decisions in the database")
     c.add_argument("tsv", help="fixed.tsv: at, album_id, album, old_cover, kept_as, new_cover, result")
     c.add_argument("--apply", action="store_true", help="write; without it, only the counts")
+    d = sub.add_parser("import-doubles", help="an earlier tool's doubles state (quarantined.tsv, resolve.tsv)")
+    d.add_argument("work_dir", help="the folder with doubles/quarantined.tsv, resolve.tsv and doubles.tsv")
+    d.add_argument("--apply", action="store_true", help="write; without it, only the counts")
     t = sub.add_parser("task", help="queues a task")
     t.add_argument("kind", choices=sorted(tasks.KINDS))
     t.add_argument("--args", default="{}", help="JSON arguments")
@@ -94,6 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "import-covers":
         conn = db.open_db(settings.app_db)
         counts = covers.import_fixed(conn, args.tsv, apply=args.apply, who="cli")
+        for k, v in counts.items():
+            print(f"{k}\t{v}")
+        print("written" if args.apply else "dry run: nothing written (--apply writes)")
+        return 0
+    if args.cmd == "import-doubles":
+        conn = db.open_db(settings.app_db)
+        counts = doubles.import_doubles(conn, settings, args.work_dir, apply=args.apply, who="cli")
         for k, v in counts.items():
             print(f"{k}\t{v}")
         print("written" if args.apply else "dry run: nothing written (--apply writes)")

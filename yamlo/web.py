@@ -25,6 +25,7 @@ from . import (
     covers_web,
     db,
     deletes_web,
+    doubles_web,
     library,
     navidrome_web,
     queue,
@@ -258,6 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     deletes_web.register(app, settings, status, who)
     navidrome_web.register(app, settings, status, who)
     covers_web.register(app, settings, status, who)
+    doubles_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 

@@ -16,6 +16,9 @@ Kinds register themselves with `kind()`. Here:
                    their split or conversion, once every output of theirs
                    is verified where it is now; and the artist's own folder
                    when only system clutter is left in it
+And in doubles.py: `doubles-quarantine` (album folders moved into the
+quarantine, their beets rows removed; a plan lists `moves`) and
+`doubles-free` (a quarantined folder whose audio is all in the kept copy).
 """
 
 import json
@@ -65,6 +68,8 @@ def view(row, files: bool = False, limit: int = 500) -> dict:
         d["files_list"] = plan.get("files", [])[:limit]
         d["dirs_list"] = plan.get("dirs", [])[:limit]
         d["rows_list"] = plan.get("rows", [])[:limit]
+        d["moves_list"] = [{k: m.get(k) for k in ("from", "to", "album_id", "why", "bytes")}
+                           for m in plan.get("moves", [])[:limit]]  # fmt: skip
         d["more"] = max(0, len(plan.get("files", [])) - limit)
     return d
 

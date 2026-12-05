@@ -26,7 +26,10 @@ odd covers first (no cover, far from square, over 20 MB, one image on albums
 of other titles, no Cover Art Archive front) and replaces one from the
 album's own images, a sleeve's front panel, the Cover Art Archive (by the
 release only) or a URL, or clears it; the old cover is kept in `artwork/`.
-The doubles page is still to come.
+The Doubles page (`/doubles`)
+shows each release on two or more albums, and each pick refused as already
+in the library, copy beside copy; a person keeps one or all, and the
+quarantine of the rest is a delete a person runs on `/deletes`.
 
 ## Run
 

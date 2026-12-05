@@ -20,6 +20,8 @@ Overlays (`beet -c <overlay>`):
               enough, while missing or extra tracks cap it at medium
   picked      move; the release a person picked is taken unless it is no
               match at all, missing or extra tracks included
+  kept        picked, with the doubles check off: a copy a person kept on
+              the Doubles page beside the library's
   intake      hard-link, write nothing (a seeding torrent's files), take
               as-is what does not match, no doubles check
 """
@@ -48,6 +50,11 @@ OVERLAYS = {
     "picked": {
         "import": {"copy": False, "move": True},
         "match": {"strong_rec_thresh": 0.9, "max_rec": {"missing_tracks": "strong", "unmatched_tracks": "strong"}},
+    },
+    "kept": {
+        "import": {"copy": False, "move": True},
+        "match": {"strong_rec_thresh": 0.9, "max_rec": {"missing_tracks": "strong", "unmatched_tracks": "strong"}},
+        "pressings": {"doubles": False},
     },
     "intake": {
         "import": {"copy": False, "move": False, "hardlink": True, "write": False, "quiet_fallback": "asis"},
