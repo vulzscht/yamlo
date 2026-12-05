@@ -34,7 +34,8 @@ each copy's rip log (AccurateRip, read errors), decode, spectrum (a
 low-pass: a lossy source), DR and clipping, finds the same audio shifted by
 a read offset, and names the better copy when a check separates them;
 each copy's spectrogram of one track, one above the other, lets a person
-see the low-pass by eye (rendered on demand, cached in /tmp); a
+see the low-pass by eye (rendered on demand, mono, at most the first 15
+minutes of a track, cached in /tmp); a
 person keeps one or all, and the quarantine of the rest is a delete a
 person runs on `/deletes`.
 The Library page (`/library`)
