@@ -125,7 +125,10 @@
   }));
   document.querySelectorAll("button[data-quarantine]").forEach((b) => b.addEventListener("click", async () => {
     const card = b.closest(".card");
-    try { await send("POST", `/api/v1/doubles/${card.dataset.id}/quarantine`); location.href = "/deletes"; }
+    try {
+      const j = await send("POST", `/api/v1/doubles/${card.dataset.id}/quarantine`);
+      location.href = `/deletes?task=${j.task}`;
+    }
     catch (e) { fail(e); }
   }));
   document.querySelectorAll("button[data-spectra]").forEach((b) => b.addEventListener("click", () => {

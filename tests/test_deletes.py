@@ -188,3 +188,30 @@ def test_a_plan_with_nothing_to_free_is_nothing(tmp_path):
     conn.execute("INSERT INTO artists (name, status, updated) VALUES ('A', 'parked', 'x')")
     did = deletes.plan_now(conn, s, "free-originals", "A", "agent")
     assert deletes.get(conn, did)["state"] == "nothing"
+
+
+def test_the_page_lists_newest_first_by_album_and_points_at_a_new_plan(tmp_path):
+    s = settings_for(tmp_path)
+    w = Worker(s, name="w")
+    client = TestClient(create_app(s))
+    f = tmp_path / "old.bin"
+    f.write_bytes(b"1")
+    old = planned(w.conn, [f], target="/q/old")
+    plan = {"moves": [{"from": "/lib/A/x", "to": "/q/A/x", "album_id": 7, "why": "your pick", "bytes": 2_000_000_000}],
+            "rows": [{"album_id": 7, "albumartist": "Artist", "album": "Record", "path": "/lib/A/x"}]}  # fmt: skip
+    cur = w.conn.execute(
+        "INSERT INTO deletes (kind, target, plan, files, bytes, state, planned_by, planned_at)"
+        " VALUES ('test-kind', '3', ?, 0, 0, 'planned', 'agent', ?)",
+        (json.dumps(plan), db.now()),
+    )
+    new = int(cur.lastrowid)
+    text = client.get("/deletes", headers=ME).text
+    assert text.index(f'id="delete-{new}"') < text.index(f'id="delete-{old}"')
+    assert "<b>Artist - Record</b>" in text and "1 album folder · 2.00 GB" in text
+    # a button's plan: the page waits for its task, then marks the card it made
+    tid = tasks.enqueue(w.conn, "delete-plan", {"kind": "test-kind", "target": "t"}, who="alice")
+    assert '"state": "queued"' in client.get(f"/deletes?task={tid}", headers=ME).text
+    assert w.run_once() == "done"
+    _, did = deletes.plan_task(w.conn, tid)
+    text = client.get(f"/deletes?task={tid}", headers=ME).text
+    assert did is not None and f'"delete": {did}' in text
