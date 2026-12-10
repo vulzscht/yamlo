@@ -64,7 +64,7 @@
   {% elif not missing.files %}
     <p class="muted">None.</p>
   {% else %}
-    <p>{% for k, v in missing.counts.items() %}<span class="{{ 'ok' if k == 'moved' else 'bad' }}">{{ k }} {{ v }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <p>{% for k, v in missing.counts.items() %}<span class="{{ 'bad' if k in ('not in a move log', 'moved, the new copy is gone') else 'ok' }}">{{ k }} {{ v }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
     <div class="wrap"><table>
       <tr><th>missing</th><th>album</th><th>moved to</th><th>when</th><th>log</th></tr>
       {% for f in missing.files[:rows] %}
