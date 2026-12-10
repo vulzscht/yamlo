@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo covers: bulk fix</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    .bar { position: sticky; top: 0; background: var(--bg); padding: 8px 0; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; z-index: 1; }
+    .row { display: grid; grid-template-columns: 28px 150px 150px 1fr; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .row.off { opacity: 0.45; }
+    .img { width: 150px; height: 150px; border: 1px solid var(--line); border-radius: 4px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--btn); font-size: 12px; }
+    .img img { max-width: 100%; max-height: 100%; }
+    .pick .img { border: 2px solid var(--ok); }
+    .name { word-break: break-all; font-size: 13px; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    button.go { border-color: var(--ok); color: var(--ok); }
+    #msg { min-height: 1.5em; }
+    a { color: inherit; }
+    @media (max-width: 640px) { .row { grid-template-columns: 28px 1fr 1fr; } .row .about { grid-column: 2 / 4; } .img { width: 100%; height: auto; aspect-ratio: 1; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Covers: bulk fix</h1>
+  <p class="muted"><a href="/covers">covers</a> · albums with no cover or a non-square one whose folder holds a square image named as the front (front, cover, folder or f, at least {{ min_px }} px), and the image each would take. Untick any that look wrong, then apply the ticked ones: each is a cover apply like one from the Covers page (the old cover kept in artwork/, the image embedded, the audio hash checked). A row that changed since this page was opened is skipped.</p>
+  <div class="bar">
+    <b>{{ plan|length }}</b> albums ·
+    <button data-all="1">tick all</button><button data-all="0">untick all</button>
+    <button class="go" id="run">apply the ticked (<span id="n">{{ plan|length }}</span>)</button>
+    <span id="msg" class="muted"></span>
+  </div>
+  {% for p in plan %}
+    <div class="row" data-id="{{ p.album_id }}" data-version="{{ p.version }}" data-path="{{ p.pick.path }}">
+      <input type="checkbox" checked aria-label="apply to album {{ p.album_id }}">
+      <div><div class="img">{% if p.current %}<img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.current|urlencode }}?size=300" alt="">{% else %}no cover{% endif %}</div><div class="muted name">now{% if p.current %}: {{ p.current }}{% if p.current_size[0] %} ({{ p.current_size[0] }}×{{ p.current_size[1] }}){% endif %}{% endif %}</div></div>
+      <div class="pick"><div class="img"><img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.pick.path|urlencode }}?size=300" alt=""></div><div class="name">{{ p.pick.path }} ({{ p.pick.width }}×{{ p.pick.height }})</div></div>
+      <div class="about"><b>{{ p.albumartist }} - {{ p.album }}</b><div class="muted">album {{ p.album_id }} · {{ p.problems|join(", ") }}</div><div class="muted name">{{ p.folder }}</div></div>
+    </div>
+  {% else %}
+    <p class="muted">Nothing to fix this way{% if not plan %}: no odd album has a square image named as the front, or the library is not scanned yet{% endif %}.</p>
+  {% endfor %}
+  <p class="muted">{{ who }}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  const rows = [...document.querySelectorAll(".row")];
+  function count() {
+    let n = 0;
+    rows.forEach((r) => { const on = r.querySelector("input").checked; r.classList.toggle("off", !on); n += on; });
+    document.getElementById("n").textContent = n;
+    return n;
+  }
+  rows.forEach((r) => r.querySelector("input").addEventListener("change", count));
+  document.querySelectorAll("button[data-all]").forEach((b) => b.addEventListener("click", () => {
+    rows.forEach((r) => { r.querySelector("input").checked = b.dataset.all === "1"; });
+    count();
+  }));
+  document.getElementById("run").addEventListener("click", async (ev) => {
+    const items = rows.filter((r) => r.querySelector("input").checked)
+      .map((r) => ({ album_id: +r.dataset.id, version: +r.dataset.version, path: r.dataset.path }));
+    if (!items.length) { msg.textContent = "nothing ticked"; msg.className = "bad"; return; }
+    if (!confirm(`Apply the rip's own front to ${items.length} albums? Each old cover is kept in artwork/.`)) return;
+    ev.target.disabled = true;
+    try {
+      const r = await fetch("/api/v1/covers/bulk", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ items }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || r.status);
+      msg.textContent = `${j.queued.length} queued` + (j.skipped.length ? `, ${j.skipped.length} skipped (${j.skipped.slice(0, 3).map((s) => `${s.album_id}: ${s.why}`).join("; ")})` : "") + ": the worker applies them one by one; see Covers (state applied).";
+      msg.className = "ok";
+      j.queued.forEach((q) => { const r = rows.find((x) => +x.dataset.id === q.album_id); if (r) { r.querySelector("input").checked = false; r.querySelector("input").disabled = true; } });
+      count();
+    } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; ev.target.disabled = false; }
+  });
+</script>
+</body>
+</html>

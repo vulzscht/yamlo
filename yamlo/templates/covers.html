@@ -45,6 +45,7 @@
     {% for code, text in problem_names.items() %}{% if code == problem %}<b>{{ code }} ({{ d.problems.get(code, 0) }})</b>{% else %}<a href="?state=odd&problem={{ code }}" title="{{ text }}">{{ code }} ({{ d.problems.get(code, 0) }})</a>{% endif %}{% endfor %}
   </nav>
   <div class="actions">
+    <a href="/covers/bulk">bulk fix: the rip's own fronts</a>
     <button id="scan">scan the library</button>
     <label class="muted"><input type="checkbox" id="caa"> also ask the Cover Art Archive (one request per release, cached)</label>
     {% if scan %}<span class="muted">last scan: task {{ scan.id }}, {{ scan.state }}, {{ scan.updated }}</span>{% endif %}

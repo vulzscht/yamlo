@@ -25,7 +25,10 @@ import, undo and reimport run as tasks. The Covers page (`/covers`) lists
 odd covers first (no cover, far from square, over 20 MB, one image on albums
 of other titles, no Cover Art Archive front) and replaces one from the
 album's own images, a sleeve's front panel, the Cover Art Archive (by the
-release only) or a URL, or clears it; the old cover is kept in `artwork/`.
+release only) or a URL, or clears it; the old cover is kept in `artwork/`. Its bulk fix
+(`/covers/bulk`) lists every album with no cover or a non-square one whose
+folder holds a square image named as the front (front, cover, folder, f),
+and a person applies the ticked ones at once.
 The Doubles page (`/doubles`)
 shows each release on two or more albums, and each pick refused as already
 in the library, copy beside copy, with the folder each copy came from (the
