@@ -50,6 +50,18 @@ class ScanBody(BaseModel):
     caa: bool = False
 
 
+class BulkItem(BaseModel):
+    album_id: int
+    version: int
+    path: str
+
+
+class BulkBody(BaseModel):
+    """The plan's rows a person kept ticked, as GET /api/v1/covers/bulk gave them."""
+
+    items: list[BulkItem]
+
+
 def if_match(value: str | None) -> int:
     if value is None:
         raise Refused("if-match-required", "send If-Match with the row's version", 428)
@@ -160,6 +172,46 @@ def register(app: FastAPI, settings, status, who) -> None:
         c = conn()
         try:
             return listing(c, state, problem, limit, offset)
+        finally:
+            c.close()
+
+    def person(request: Request) -> str:
+        """The signed-in person, or "" for a token or no identity."""
+        if getattr(request.state, "who", "").startswith("token:"):
+            return ""
+        return request.headers.get("x-authentik-username", "")
+
+    @app.get("/covers/bulk", response_class=HTMLResponse, include_in_schema=False)
+    def covers_bulk_page(request: Request):
+        c = conn()
+        try:
+            plan = covers.bulk_plan(c)
+        finally:
+            c.close()
+        ctx = {"plan": plan, "who": who(request), "min_px": covers.BULK_MIN_PX}
+        return TEMPLATES.TemplateResponse(request, "covers_bulk.html", ctx)
+
+    @app.get("/api/v1/covers/bulk")
+    def api_bulk_plan() -> dict:
+        """The bulk fix: each odd album (no cover, or not square) whose folder
+        holds a square image named as the front, and the image it would take."""
+        c = conn()
+        try:
+            plan = covers.bulk_plan(c)
+        finally:
+            c.close()
+        return {"total": len(plan), "items": plan}
+
+    @app.post("/api/v1/covers/bulk")
+    def api_bulk_run(body: BulkBody, request: Request) -> dict:
+        """Queue a cover-apply for each ticked row (a person's session only):
+        a row changed since the plan, or with another pick now, is skipped."""
+        name = person(request)
+        if not name:
+            raise Refused("bulk-needs-a-person", "the bulk fix runs only from a signed-in person's session", 403)
+        c = conn()
+        try:
+            return covers.bulk_run(c, [i.model_dump() for i in body.items], name)
         finally:
             c.close()
 

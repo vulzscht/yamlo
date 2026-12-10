@@ -40,6 +40,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import sqlite3
 from pathlib import Path
@@ -684,6 +685,79 @@ def queue_apply(conn, aid: int, choice: dict, who: str, version: int | None = No
     ).fetchone():
         raise Refused("task-open", f"a cover apply for album {aid} is queued already")
     return tasks.enqueue(conn, APPLY, {"album_id": aid, "choice": choice, "version": version}, who=who)
+
+
+# --- the bulk fix: a rip's own front, where its name says so ---------------------------------
+
+# an image named as the front ("front", "cover", "folder", "f", maybe numbered),
+# never a disc, back, inlay or an old cover kept in artwork/ ("cover (was ...)")
+FRONT_NAME = re.compile(r"^(front|cover|folder|f)([ ._-]*\d{1,2})?$")
+BULK_FIXES = ("no-cover", "non-square")
+BULK_MIN_PX = 300
+
+
+def front_of(row) -> dict | None:
+    """The rip's own front for an odd album with no cover or a non-square
+    one: a square, readable image named as the front, at least BULK_MIN_PX a
+    side; front before cover before folder before f, `artwork/` first, then
+    the largest. None when there is none."""
+    if row["state"] != "odd" or not set(codes(json.loads(row["problems"] or "[]"))) & set(BULK_FIXES):
+        return None
+    cands = json.loads(row["candidates"] or "[]")
+    cur = cands[0] if cands else {}
+    order = ("front", "cover", "folder", "f")
+    hits = []
+    for c in cands[1:]:
+        if c.get("kind") != "local" or c.get("flag") or c.get("path") == cur.get("path"):
+            continue
+        w, h = c.get("width") or 0, c.get("height") or 0
+        m = FRONT_NAME.match(os.path.splitext(os.path.basename(c.get("path", "")))[0].lower())
+        if not m or min(w, h) < BULK_MIN_PX or not SQUARE[0] <= w / h <= SQUARE[1]:
+            continue
+        hits.append((order.index(m.group(1)), not c["path"].startswith("artwork/"), -w * h, c["path"], c))
+    if not hits:
+        return None
+    c = min(hits)[-1]
+    return {"kind": "local", "path": c["path"], "width": c["width"], "height": c["height"]}
+
+
+def bulk_plan(conn) -> list[dict]:
+    """Every odd album front_of() has an image for, with the row's version."""
+    out = []
+    for r in conn.execute("SELECT * FROM covers WHERE state = 'odd' ORDER BY album_id").fetchall():
+        pick = front_of(r)
+        if pick is None:
+            continue
+        cands = json.loads(r["candidates"] or "[]")
+        cur = cands[0] if cands else {}
+        out.append({"album_id": r["album_id"], "version": r["version"], "folder": r["path"],
+                    "album": cur.get("album", ""), "albumartist": cur.get("albumartist", ""),
+                    "problems": codes(json.loads(r["problems"] or "[]")), "current": cur.get("path") or "",
+                    "current_size": [cur.get("width"), cur.get("height")], "pick": pick})  # fmt: skip
+    return out
+
+
+def bulk_run(conn, items: list[dict], who: str) -> dict:
+    """Queue a cover-apply for each {album_id, version, path} a person kept
+    ticked: only when the row has not changed since the plan and front_of()
+    still picks that image. The rest are skipped, each with why."""
+    queued, skipped = [], []
+    for it in items:
+        aid = int(it.get("album_id") or 0)
+        r = conn.execute("SELECT * FROM covers WHERE album_id = ?", (aid,)).fetchone()
+        pick = front_of(r) if r is not None else None
+        why = ("no such album" if r is None else
+               "changed since the plan" if r["version"] != it.get("version") else
+               "no front picked now" if pick is None or pick["path"] != it.get("path") else "")  # fmt: skip
+        if not why:
+            try:
+                choice = normalise_choice(r, {"kind": "local", "path": pick["path"]})
+                queued.append({"album_id": aid, "task": queue_apply(conn, aid, choice, who, r["version"])})
+                continue
+            except Refused as e:
+                why = str(e)
+        skipped.append({"album_id": aid, "why": why})
+    return {"queued": queued, "skipped": skipped}
 
 
 # --- an earlier tool's log -----------------------------------------------------------------

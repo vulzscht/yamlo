@@ -441,3 +441,50 @@ def test_beets_relative_paths_are_read_under_the_library(tmp_path):
     r = rows(w.conn)[1]
     assert "no-cover" not in r["problems"]
     assert [c["path"] for c in r["candidates"] if c["kind"] == "local"] == ["artwork/front.png"]
+
+
+# --- the bulk fix ----------------------------------------------------------------------------------
+
+
+def test_the_bulk_fix_picks_only_a_square_image_named_as_the_front(tmp_path):
+    lib = tmp_path / "library"
+    a, b, c, d = (lib / n for n in ("A", "B", "C", "D"))
+    img(a / "artwork" / "front.jpg", 600, 600)
+    img(a / "cd.jpg", 700, 700)  # square, but the disc
+    img(a / "folder.jpg", 800, 800)  # a front too, but front comes first
+    img(b / "cover.jpg", 1000, 500)  # the current cover, not square
+    img(b / "artwork" / "cover (was the cover).jpg", 500, 500)  # an old cover kept: never
+    img(b / "Scans" / "F.jpg", 400, 400)
+    img(c / "back.jpg", 600, 600)
+    img(d / "front.jpg", 200, 200)  # too small
+    albums = [
+        {"id": 1, "album": "A", "items": dummy_items(a)},
+        {"id": 2, "album": "B", "art": b / "cover.jpg", "items": dummy_items(b)},
+        {"id": 3, "album": "C", "items": dummy_items(c)},
+        {"id": 4, "album": "D", "items": dummy_items(d)},
+    ]
+    s = settings_for(tmp_path, beets_library=beets_lib(tmp_path / "library.db", albums), library_dir=lib)
+    w = scan(s)
+    plan = {p["album_id"]: p for p in covers.bulk_plan(w.conn)}
+    assert sorted(plan) == [1, 2]
+    assert plan[1]["pick"] == {"kind": "local", "path": "artwork/front.jpg", "width": 600, "height": 600}
+    assert plan[2]["pick"]["path"] == "Scans/F.jpg" and plan[2]["problems"] == ["non-square"]
+    assert plan[1]["current"] == "" and plan[2]["current"] == "cover.jpg"
+
+    client = TestClient(create_app(s))
+    assert client.get("/api/v1/covers/bulk").json()["total"] == 2
+    page = client.get("/covers/bulk", headers={"x-authentik-username": "alice"}).text
+    assert 'data-path="artwork/front.jpg"' in page and 'data-path="Scans/F.jpg"' in page
+    items = [{"album_id": p["album_id"], "version": p["version"], "path": p["pick"]["path"]} for p in plan.values()]
+    tok = tokens.create(w.conn, "agent", "write")
+    r = client.post("/api/v1/covers/bulk", json={"items": items}, headers={"authorization": f"Bearer {tok}"})
+    assert (r.status_code, r.json()["rule"]) == (403, "bulk-needs-a-person")
+    # a row that changed since the plan is skipped; the other is queued for the person
+    items[1]["version"] -= 1
+    r = client.post("/api/v1/covers/bulk", json={"items": items}, headers={"x-authentik-username": "alice"})
+    j = r.json()
+    assert [q["album_id"] for q in j["queued"]] == [1]
+    assert j["skipped"] == [{"album_id": 2, "why": "changed since the plan"}]
+    t = tasks.get(w.conn, j["queued"][0]["task"])
+    assert t["kind"] == covers.APPLY and t["who"] == "alice"
+    assert json.loads(t["args"])["choice"] == {"kind": "local", "path": "artwork/front.jpg"}
