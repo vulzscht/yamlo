@@ -424,3 +424,40 @@ def test_the_intake_links_now_and_writes_once_the_torrent_is_gone(tmp_path):
                                     (tid,)).fetchone()[0])  # fmt: skip
     assert (res["written"], res["waiting"], res["failed"]) == (len(files), 0, 0)
     assert all(os.stat(p).st_mtime_ns != before[p] for p in linked)
+
+
+def test_missing_files_in_a_quarantined_folder_a_rematch_log_or_renumbered(tmp_path, fake):
+    lib, work = tmp_path / "library", tmp_path / "work"
+    album = lib / "Band" / "2001 - Record [7]"
+    q = tmp_path / "_doubles" / "Band" / "2001 - Record [7]"
+    q.mkdir(parents=True)
+    (q / "01-01 One.flac").write_bytes(b"x")
+    box = lib / "Band" / "1990 - Box"
+    box.mkdir(parents=True)
+    (box / "01-03 Song.flac").write_bytes(b"x")
+    redone = lib / "Band" / "1999 - Redone" / "01 Two.flac"
+    redone.parent.mkdir(parents=True)
+    redone.write_bytes(b"x")
+    (work / "doubles").mkdir(parents=True)
+    with open(work / "doubles" / "quarantined.tsv", "w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t")
+        w.writerow(["at", "kind", "from", "to", "mbid", "album_id", "kept_album", "kept_dir", "why"])
+        w.writerow(["2000-01-02T00:00:00+00:00", "album", str(album), str(q), "m", "7", "3", "/k", "your pick"])
+    write_moves(str(work / "rematch" / "12" / "moves.tsv"),
+                [(str(lib / "Band/1999 - Old/01 Two.flac"), str(redone))])  # fmt: skip
+    fake.missing = [
+        {"id": "q1", "path": "Band/2001 - Record [7]/01-01 One.flac", "title": "One"},
+        {"id": "q2", "path": "Band/2001 - Record [7]/01-02 Gone.flac", "title": "Gone"},
+        {"id": "r1", "path": "Band/1999 - Old/01 Two.flac", "title": "Two"},
+        {"id": "n1", "path": "Band/1990 - Box/04-41 Song.flac", "title": "Song"},
+        {"id": "x1", "path": "Band/1990 - Box/04-42 Other.flac", "title": "Other"},
+    ]
+    s = nd_settings(tmp_path, fake)
+    rep = navidrome.missing_report(client(fake), s, str(work))
+    by = {f["id"]: f for f in rep["files"]}
+    assert (by["q1"]["state"], by["q1"]["moved_to"]) == ("quarantined", str(q / "01-01 One.flac"))
+    assert by["q1"]["log"] == "doubles quarantine"
+    assert by["q2"]["state"] == "quarantined, then deleted"
+    assert (by["r1"]["state"], by["r1"]["log"]) == ("moved", "rematch 12")
+    assert (by["n1"]["state"], by["n1"]["moved_to"]) == ("re-imported under a new number", str(box / "01-03 Song.flac"))
+    assert by["x1"]["state"] == "not in a move log"

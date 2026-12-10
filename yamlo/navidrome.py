@@ -218,17 +218,58 @@ def move_logs(work_dir: str) -> list[str]:
     return sorted(glob.glob(os.path.join(glob.escape(work_dir), "*", "beets", "moves.tsv")))
 
 
-def read_moves(work_dir: str) -> dict[str, dict]:
-    """{source path: {"to", "at", "event", "log"}} over every move log; a
-    later row for the same source wins."""
+def read_moves(work_dir: str, logs: list[str] | None = None) -> dict[str, dict]:
+    """{source path: {"to", "at", "event", "log"}} over every move log (the
+    work dir's, or `logs`: the re-matches' and older tools' too); a later row
+    for the same source wins."""
+    from .compare import _label
+
     out: dict[str, dict] = {}
-    for path in move_logs(work_dir):
-        owner = os.path.basename(os.path.dirname(os.path.dirname(path)))
-        with open(path, encoding="utf-8", newline="") as fh:
+    for path in move_logs(work_dir) if logs is None else logs:
+        owner = _label(path)
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
             for row in csv.reader(fh, delimiter="\t"):
                 if len(row) >= 4 and row[2]:
                     out[row[2]] = {"to": row[3], "at": row[0], "event": row[1], "log": owner}
     return out
+
+
+def read_folder_moves(work_dir: str) -> list[dict]:
+    """Whole album folders moved to the doubles quarantine: [{"from", "to",
+    "at"}] from <work>/doubles/quarantined.tsv, the longest source first."""
+    path = os.path.join(work_dir, "doubles", "quarantined.tsv")
+    out = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+            for row in csv.reader(fh, delimiter="\t"):
+                if len(row) >= 4 and row[1] == "album" and row[2]:
+                    out.append({"from": row[2].rstrip("/"), "to": row[3].rstrip("/"), "at": row[0]})
+    return sorted(out, key=lambda m: -len(m["from"]))
+
+
+def _title(name: str) -> str:
+    """A track file's name without its "01-02 " number."""
+    head, _, rest = name.partition(" ")
+    return rest if rest and head.replace("-", "").isdigit() else ""
+
+
+def same_title(path: str, listing: dict[str, list[str]]) -> str:
+    """Another file in the same folder with the same title and a different
+    number (a later import of the release numbered its tracks anew), or "".
+    """
+    folder, name = os.path.split(path)
+    title = _title(name)
+    if not title:
+        return ""
+    if folder not in listing:
+        try:
+            listing[folder] = sorted(os.listdir(folder))
+        except OSError:
+            listing[folder] = []
+    for f in listing[folder]:
+        if f != name and _title(f) == title:
+            return os.path.join(folder, f)
+    return ""
 
 
 def local_path(f: dict, root: str | None) -> str:
@@ -237,10 +278,12 @@ def local_path(f: dict, root: str | None) -> str:
     return os.path.join(base, f.get("path", "")) if base else f.get("path", "")
 
 
-def match_missing(files: list[dict], moves: dict[str, dict], root: str | None) -> list[dict]:
-    """Each missing file with where the move logs say it went (followed
-    through later moves), and whether that copy is there now."""
-    out = []
+def match_missing(files: list[dict], moves: dict[str, dict], root: str | None,
+                  folder_moves: list[dict] | None = None) -> list[dict]:  # fmt: skip
+    """Each missing file with where it went, and whether that copy is there
+    now: the move logs (followed through later moves), then a quarantined
+    album folder, then the same title under a new number in its folder."""
+    out, listing = [], {}
     for f in files:
         old = local_path(f, root)
         hop, seen, last = moves.get(old), {old}, None
@@ -251,6 +294,18 @@ def match_missing(files: list[dict], moves: dict[str, dict], root: str | None) -
         to = last["to"] if last else ""
         exists = bool(to) and os.path.exists(to)
         state = ("moved" if exists else "moved, the new copy is gone") if to else "not in a move log"
+        where = to or old
+        fm = next((m for m in folder_moves or () if where.startswith(m["from"] + "/")), None)
+        if fm is not None:
+            to = fm["to"] + where[len(fm["from"]) :]
+            exists = os.path.exists(to)
+            state = "quarantined" if exists else "quarantined, then deleted"
+            last = {"to": to, "at": fm["at"], "log": "doubles quarantine"}
+            seen.add(to)
+        elif not last:
+            twin = same_title(old, listing)
+            if twin:
+                to, exists, state = twin, True, "re-imported under a new number"
         out.append({"id": f.get("id", ""), "path": old, "title": f.get("title", ""), "artist": f.get("artist", ""),
                     "album": f.get("album", ""), "album_artist": f.get("albumArtist", ""), "moved_to": to,
                     "moved_at": last["at"] if last else "", "log": last["log"] if last else "", "hops": len(seen) - 1,
@@ -265,7 +320,10 @@ def missing_report(nd: "Navidrome", settings, work_dir: str, limit: int = MISSIN
     if not m["available"]:
         return {**m, "counts": {}}
     root = str(settings.library_dir) if settings.library_dir else None
-    rows = match_missing(m["files"], read_moves(work_dir), root)
+    logs = move_logs(work_dir) + sorted(glob.glob(os.path.join(glob.escape(work_dir), "rematch", "*", "moves.tsv")))
+    for pattern in getattr(settings, "move_logs", ()) or ():
+        logs += sorted(glob.glob(pattern))
+    rows = match_missing(m["files"], read_moves(work_dir, logs), root, read_folder_moves(work_dir))
     counts: dict[str, int] = {}
     for r in rows:
         counts[r["state"]] = counts.get(r["state"], 0) + 1
