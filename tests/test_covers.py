@@ -423,3 +423,21 @@ def test_a_pasted_url_is_fetched_without_following_a_redirect(monkeypatch, tmp_p
     with pytest.raises(tasks.Stopped, match="HTTP 302"):
         cv.fetch(None, "https://example.org/cover.jpg", follow=False)
     assert seen["allow_redirects"] is False
+
+
+def test_beets_relative_paths_are_read_under_the_library(tmp_path):
+    # beets keeps paths under its music directory relative to it: the cover
+    # is there, and the rip's own scans are found in the album's folder
+    lib = tmp_path / "library"
+    one = lib / "Band" / "2001 - One"
+    img(one / "cover.jpg", 500, 500)
+    img(one / "artwork" / "front.png", 400, 400)
+    dummy_items(one)
+    albums = [{"id": 1, "album": "One", "art": "Band/2001 - One/cover.jpg", "items": ["Band/2001 - One/01 t.flac"]}]
+    s = settings_for(tmp_path, beets_library=beets_lib(tmp_path / "library.db", albums), library_dir=lib)
+    a = covers.beets_albums(s.beets_library, base=str(lib))[0]
+    assert a["artpath"] == str(one / "cover.jpg") and a["folder"] == str(one)
+    w = scan(s)
+    r = rows(w.conn)[1]
+    assert "no-cover" not in r["problems"]
+    assert [c["path"] for c in r["candidates"] if c["kind"] == "local"] == ["artwork/front.png"]

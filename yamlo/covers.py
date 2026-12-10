@@ -45,7 +45,7 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import db, tasks, write
+from . import db, library, tasks, write
 from .net import COVERARTARCHIVE, NetError
 from .review import UUID, Refused
 from .text import COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
@@ -79,9 +79,10 @@ SCAN = "covers-scan"
 # --- reading beets' library and the images ---------------------------------------------
 
 
-def beets_albums(path, album_id: int | None = None) -> list[dict]:
+def beets_albums(path, album_id: int | None = None, base: str = "") -> list[dict]:
     """The albums of beets' library.db (read-only): id, names, artpath, the
-    MusicBrainz ids, the items' paths and the folder that holds them."""
+    MusicBrainz ids, the items' paths and the folder that holds them, every
+    path absolute (beets keeps them relative to its music directory, `base`)."""
     if not path or not Path(path).is_file():
         raise tasks.Stopped("no beets library: set YAMLO_BEETS_LIBRARY")
     conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=10)
@@ -96,12 +97,12 @@ def beets_albums(path, album_id: int | None = None) -> list[dict]:
             for c in ("album", "albumartist", "mb_albumid", "mb_releasegroupid"):
                 a[c] = str(r[c] or "") if c in want else ""
             art = r["artpath"] if "artpath" in want else None
-            a["artpath"] = os.fsdecode(art) if art else ""
+            a["artpath"] = library.path_of(art, base) if art else ""
             albums[a["id"]] = a
         iw = " WHERE album_id = ?" if album_id is not None else " WHERE album_id IS NOT NULL"
         for aid, p in conn.execute(f"SELECT album_id, path FROM items{iw}", params):
             if aid in albums and p:
-                albums[aid]["items"].append(os.fsdecode(p))
+                albums[aid]["items"].append(library.path_of(p, base))
     finally:
         conn.close()
     for a in albums.values():
@@ -312,7 +313,7 @@ def same_images(currents: dict[int, dict]) -> dict[int, list[int]]:
 
 def rescan_one(conn, settings, aid: int) -> None:
     """One album again (after an apply), against the others' stored md5s."""
-    albums = beets_albums(settings.beets_library, aid)
+    albums = beets_albums(settings.beets_library, aid, str(settings.library_dir or ""))
     if not albums:
         return
     a = albums[0]
@@ -326,7 +327,7 @@ def rescan_one(conn, settings, aid: int) -> None:
 
 
 def step_local(run: tasks.Run) -> dict:
-    albums = beets_albums(run.settings.beets_library)
+    albums = beets_albums(run.settings.beets_library, base=str(run.settings.library_dir or ""))
     known = stored(run.conn)
     currents = {}
     for n, a in enumerate(albums):
@@ -604,7 +605,7 @@ def step_apply(run: tasks.Run) -> dict:
     if choice.get("kind") == "keep":
         keep(run.conn, aid, who, run.id)
         return {"kept": True}
-    albums = beets_albums(s.beets_library, aid)
+    albums = beets_albums(s.beets_library, aid, str(s.library_dir or ""))
     if not albums:
         raise tasks.Stopped(f"album {aid} is not in beets' library")
     a = albums[0]
