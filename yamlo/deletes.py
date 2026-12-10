@@ -208,10 +208,24 @@ tasks.kind("delete-plan", [("plan", step_plan)])
 tasks.kind("delete-run", [("run", step_run)], setup=_setup_run, teardown=_teardown_run)
 
 
+AS_WORDS = {"ran": "has run already", "cancelled": "was cancelled", "failed": "failed: see its result",
+            "nothing": "had nothing to do"}  # fmt: skip
+
+
+def runs_waiting(conn) -> dict[int, int]:
+    """delete id -> its delete-run task, while that task is queued or running."""
+    rows = conn.execute(
+        "SELECT id, json_extract(args, '$.delete') AS d FROM tasks"
+        " WHERE kind = 'delete-run' AND state IN ('queued', 'running')"
+    ).fetchall()
+    return {int(r["d"]): int(r["id"]) for r in rows if r["d"] is not None}
+
+
 def queue_run(conn, delete_id: int, who: str) -> int:
     row = get(conn, delete_id)
     if row is None or row["state"] != "planned":
-        raise ValueError(f"delete {delete_id} is {row['state'] if row else 'not there'}: only a planned one runs")
+        state = AS_WORDS.get(row["state"], f"is {row['state']}") if row else "is not there"
+        raise ValueError(f"delete {delete_id} {state}: only a planned one runs")
     if conn.execute(
         "SELECT 1 FROM tasks WHERE kind = 'delete-run' AND state IN ('queued', 'running')"
         " AND json_extract(args, '$.delete') = ?",

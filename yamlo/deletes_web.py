@@ -53,7 +53,8 @@ def register(app: FastAPI, settings, status, who) -> None:
         c = conn()
         try:
             rows = c.execute("SELECT * FROM deletes WHERE state = 'planned' ORDER BY id DESC").fetchall()
-            pending = [deletes.view(r, files=True, limit=200) for r in rows]
+            waiting = deletes.runs_waiting(c)
+            pending = [deletes.view(r, files=True, limit=200) | {"running": waiting.get(r["id"])} for r in rows]
             history = [d for d in listing(c) if d["state"] != "planned"][:50]
             focus = {"task": task}
             if task is not None:

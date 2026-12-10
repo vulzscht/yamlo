@@ -215,3 +215,20 @@ def test_the_page_lists_newest_first_by_album_and_points_at_a_new_plan(tmp_path)
     _, did = deletes.plan_task(w.conn, tid)
     text = client.get(f"/deletes?task={tid}", headers=ME).text
     assert did is not None and f'"delete": {did}' in text
+
+
+def test_a_queued_run_shows_as_running_until_the_worker_ends_it(tmp_path):
+    s = settings_for(tmp_path)
+    w = Worker(s, name="w")
+    client = TestClient(create_app(s))
+    f = tmp_path / "x.bin"
+    f.write_bytes(b"12345")
+    did = planned(w.conn, [f])
+    tid = client.post(f"/api/v1/deletes/{did}/run", json={}, headers=ME).json()["task"]
+    text = client.get("/deletes", headers=ME).text
+    assert f'data-running="{tid}"' in text and f'data-run="{did}"' not in text
+    assert w.run_once() == "done"
+    text = client.get("/deletes", headers=ME).text
+    assert 'data-running="' not in text and f'id="delete-{did}"' not in text
+    r = client.post(f"/api/v1/deletes/{did}/run", json={}, headers=ME)
+    assert r.status_code == 409 and "has run already" in r.json()["detail"]

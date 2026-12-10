@@ -53,7 +53,9 @@
 {% endfor %}{% for x in d.dirs_list %}folder (if empty): {{ x }}
 {% endfor %}</pre></details>
       <div class="actions">
-        {% if d.moves_list %}
+        {% if d.running %}
+        <span class="ok" data-running="{{ d.running }}">running (task {{ d.running }})…</span>
+        {% elif d.moves_list %}
         <button class="danger" data-run="{{ d.id }}" data-verb="Move to the quarantine, and remove from beets" data-label="{{ d.label }}: {{ d.moves }} album folder{{ 's' if d.moves != 1 }}, {{ '%.2f'|format(d.move_bytes / 1e9) }} GB">move these folders</button>
         {% else %}
         <button class="danger" data-run="{{ d.id }}" data-label="{{ d.label }}: {{ d.files }} files, {{ '%.2f'|format(d.bytes / 1e9) }} GB">delete this list</button>
@@ -83,6 +85,8 @@
 <script>
   const msg = document.getElementById("msg");
   const focus = {{ focus|tojson }};
+  // a run is a task the worker picks up: the card says so until it ends
+  if (document.querySelector("[data-running]")) setTimeout(() => location.reload(), 2000);
   if (focus.task != null) {
     const card = focus.delete != null && document.getElementById(`delete-${focus.delete}`);
     if (card) {
@@ -105,8 +109,9 @@
   }
   document.querySelectorAll("button[data-run]").forEach((b) => b.addEventListener("click", async () => {
     if (!confirm(`${b.dataset.verb || "Delete for good"}: ${b.dataset.label}?`)) return;
+    b.disabled = true;
     try { await call(`/api/v1/deletes/${b.dataset.run}/run`); location.reload(); }
-    catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
+    catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; b.disabled = false; }
   }));
   document.querySelectorAll("button[data-cancel]").forEach((b) => b.addEventListener("click", async () => {
     try { await call(`/api/v1/deletes/${b.dataset.cancel}/cancel`); location.reload(); }
