@@ -43,9 +43,15 @@ person keeps one or all, and the quarantine of the rest is a delete a
 person runs on `/deletes`.
 The Library page (`/library`)
 searches beets' library and re-matches an album to another release in place
-(the track diff first; extras kept with it, audio checked after); Split
-albums (`/split-albums`) lists albums without one album artist and folders
-of several albums, and sets an album artist through the guarded write.
+(the track diff first; extras kept with it, audio checked after). With no
+search it lists the re-match candidates: albums without a release, and the
+suspects of a check of every matched album against its release (a track
+count, disc count, title or length that differs; MusicBrainz through the
+cache, resumable). Split albums (`/split-albums`) lists albums without one
+album artist and folders of several albums: it sets an album artist through
+the guarded write, and moves one album of a shared folder into a folder of
+its own, either as a separate edition or, for one album twice, then onto
+Doubles, where a person keeps one.
 
 ## Run
 

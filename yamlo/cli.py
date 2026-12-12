@@ -17,7 +17,9 @@ from . import (
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
     rematch,  # noqa: F401  (registers the rematch kind)
+    split_pair,  # noqa: F401  (registers the split-pair kind)
     splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)
+    suspects,  # noqa: F401  (registers the library-check kind)
     tasks,
 )
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
