@@ -760,6 +760,27 @@ def bulk_run(conn, items: list[dict], who: str) -> dict:
     return {"queued": queued, "skipped": skipped}
 
 
+def applies(conn, hours: int = 24) -> dict:
+    """Cover applies waiting or running, and those that ended in the last
+    `hours`: {"counts": {state: n}, "items": [{album_id, task, state, note,
+    who, updated}]}, newest first (for a page's progress)."""
+    from datetime import UTC, datetime, timedelta
+
+    since = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    rows = conn.execute(
+        f"SELECT id, state, note, error, who, updated, json_extract(args, '$.album_id') AS aid FROM tasks"
+        f" WHERE kind = '{APPLY}' AND (state IN ('queued', 'running') OR updated >= ?) ORDER BY id DESC",
+        (since,),
+    ).fetchall()
+    counts: dict[str, int] = {}
+    items = []
+    for r in rows:
+        counts[r["state"]] = counts.get(r["state"], 0) + 1
+        items.append({"album_id": r["aid"], "task": r["id"], "state": r["state"], "who": r["who"],
+                      "note": (r["note"] or r["error"] or "")[:300], "updated": r["updated"]})  # fmt: skip
+    return {"counts": counts, "items": items}
+
+
 # --- an earlier tool's log -----------------------------------------------------------------
 
 

@@ -237,6 +237,15 @@ def register(app: FastAPI, settings, status, who) -> None:
         ctx = {"plan": plan, "who": who(request), "min_px": covers.BULK_MIN_PX}
         return TEMPLATES.TemplateResponse(request, "covers_bulk.html", ctx)
 
+    @app.get("/api/v1/covers/applies")
+    def api_applies(hours: int = 24) -> dict:
+        """Cover applies queued or running, and those ended in the last hours."""
+        c = conn()
+        try:
+            return covers.applies(c, min(max(hours, 1), 24 * 7))
+        finally:
+            c.close()
+
     @app.get("/api/v1/covers/bulk")
     def api_bulk_plan() -> dict:
         """The bulk fix: each odd album (no cover, or not square) whose folder
