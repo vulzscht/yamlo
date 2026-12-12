@@ -11,9 +11,9 @@ the candidates for a re-match.
 The check keeps its state in <work dir>/library-check/state.json, {album id:
 {mbid, counts}}, written every SAVE_EVERY albums and when the worker stops,
 so a check a restart interrupted goes on where it was. An album is checked
-again when its release changed or its last check failed (MusicBrainz not
-answering); `again=true` checks every album not checked since the task was
-made. It reads beets' database only and changes nothing.
+again when its release changed, its last check failed (MusicBrainz not
+answering) or it was judged by older rules (RULES); `again=true` checks
+every album not checked since the task was made. It reads beets' database only and changes nothing.
 """
 
 import json
@@ -25,6 +25,7 @@ from .pipeline import work_dir
 
 KIND = "library-check"
 SAVE_EVERY = 25
+RULES = 2  # bumped when what counts as a difference changes: every album is checked again
 
 
 def state_path(settings) -> str:
@@ -56,7 +57,7 @@ def summary(d: dict) -> dict:
     return {"mbid": d["release"]["id"], "release": f"{d['release']['artist']} - {d['release']['title']}",
             "date": d["release"].get("date"), "country": d["release"].get("country"),
             "count": d["count"], "discs": d["discs"], "titles_differ": d["titles_differ"],
-            "lengths_differ": d["lengths_differ"], "checked": db.now()}  # fmt: skip
+            "lengths_differ": d["lengths_differ"], "checked": db.now(), "rules": RULES}  # fmt: skip
 
 
 def suspect(s: dict) -> bool:
@@ -68,7 +69,7 @@ def suspect(s: dict) -> bool:
 
 def due(s: dict | None, mbid: str, since: str | None) -> bool:
     """Check this album (again)?"""
-    if not s or s.get("mbid") != mbid or s.get("error"):
+    if not s or s.get("mbid") != mbid or s.get("error") or s.get("rules") != RULES:
         return True
     return since is not None and (s.get("checked") or "") <= since  # db.now() is to the second
 
