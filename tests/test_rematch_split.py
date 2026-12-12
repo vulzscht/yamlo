@@ -146,6 +146,19 @@ def test_the_diff_of_an_album_against_a_release(tmp_path):
     d = rematch.diff(a, two_media)
     assert (d["missing"], d["discs"]["release"], d["tracks"][3]["item"]) == (1, 2, None)
     assert d["tracks"][3]["release"] == {"disc": 2, "track": 1, "title": "Four", "seconds": 3.0}
+    # a DVD of clips beside the CD, and a data track: beets imports neither, so neither is missing
+    clip = track(1, "One (clip)", 4.0)
+    clip["recording"]["video"] = True
+    with_dvd = {
+        **RELEASE,
+        "media": [
+            {**RELEASE["media"][0], "tracks": [*RELEASE["media"][0]["tracks"], track(4, rematch.DATA_TRACK, 1)]},
+            {"position": 2, "format": "DVD-Video", "tracks": [clip]},
+        ],
+    }
+    d = rematch.diff(a, with_dvd)
+    assert (d["count"], d["discs"], d["missing"]) == ({"album": 3, "release": 3}, {"album": 1, "release": 1}, 0)
+    assert d["release"]["media"] == ["CD"]
 
 
 def test_release_ids_and_links():
@@ -400,6 +413,13 @@ def test_the_library_check_lists_suspects_and_albums_without_a_release(tmp_path,
     assert w.run_once() == "done" and len(calls) == 2
     assert 'id="suspects"' in client.get("/library", headers=ME).text
     assert os.path.exists(suspects.state_path(s))
+    # albums judged by older rules are checked again, without `again`
+    state = suspects.load(s)
+    state["1"]["rules"] = suspects.RULES - 1
+    suspects.save(s, state)
+    calls.clear()
+    client.post("/api/v1/library/check", json={}, headers=ME)
+    assert w.run_once() == "done" and calls == [REL]
 
 
 @needs_tools

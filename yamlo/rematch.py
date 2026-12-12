@@ -82,11 +82,19 @@ def fetch_release(settings, mbid: str) -> dict:
     return mb_release(client_for(settings), mbid)
 
 
+DATA_TRACK = "[data track]"
+
+
 def release_tracks(rel: dict) -> list[dict]:
+    """The release's audio tracks, as beets imports them: a video track (a
+    DVD's clips) or a data track is not one (beets' ignore_video_tracks and
+    ignore_data_tracks, both on by default)."""
     out = []
     for m in sorted(rel.get("media") or [], key=lambda m: m.get("position") or 0):
         for n, t in enumerate(m.get("tracks") or [], 1):
             rec = t.get("recording") or {}
+            if rec.get("video") or (t.get("title") or rec.get("title")) == DATA_TRACK:
+                continue
             ms = t.get("length") or rec.get("length")
             out.append({"disc": m.get("position") or 1, "track": int(t.get("position") or n),
                         "title": t.get("title") or rec.get("title") or "",
@@ -117,7 +125,8 @@ def diff(album: dict, rel: dict) -> dict:
                 row["delta"] = round(row["item"]["seconds"] - b["seconds"], 1)
                 row["length_differs"] = abs(row["delta"]) > TOLERANCE
         rows.append(row)
-    media = rel.get("media") or []
+    discs = {t["disc"] for t in theirs}  # media without an audio track are not discs to beets
+    media = [m for m in rel.get("media") or [] if (m.get("position") or 1) in discs]
     out = {
         "album": {k: album.get(k) for k in ("id", "albumartist", "album", "mb_albumid", "folder", "tracks")},
         "release": {"id": rel.get("id"), "title": rel.get("title"), "artist": credit(rel.get("artist-credit")),
