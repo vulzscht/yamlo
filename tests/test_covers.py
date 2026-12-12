@@ -488,6 +488,12 @@ def test_the_bulk_fix_picks_only_a_square_image_named_as_the_front(tmp_path):
     t = tasks.get(w.conn, j["queued"][0]["task"])
     assert t["kind"] == covers.APPLY and t["who"] == "alice"
     assert json.loads(t["args"])["choice"] == {"kind": "local", "path": "artwork/front.jpg"}
+    # the page follows the applies: queued now, with the album and the task
+    ap = client.get("/api/v1/covers/applies").json()
+    assert ap["counts"] == {"queued": 1}
+    assert ap["items"][0] | {"updated": None} == {"album_id": 1, "task": t["id"], "state": "queued", "who": "alice",
+                                                  "note": "", "updated": None}  # fmt: skip
+    assert 'id="progress"' in client.get("/covers/bulk", headers={"x-authentik-username": "alice"}).text
 
 
 def test_thumbnails_are_cached_and_big_decodes_wait_their_turn(tmp_path, monkeypatch):

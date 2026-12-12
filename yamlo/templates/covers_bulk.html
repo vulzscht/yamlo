@@ -18,6 +18,10 @@
     .bar { position: sticky; top: 0; background: var(--bg); padding: 8px 0; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; z-index: 1; }
     .row { display: grid; grid-template-columns: 28px 150px 150px 1fr; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
     .row.off { opacity: 0.45; }
+    .state { font-size: 13px; margin-top: 4px; }
+    #progress { width: 100%; }
+    #progress .track { height: 6px; background: var(--btn); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+    #progress .fill { height: 6px; background: var(--ok); width: 0; }
     .img { width: 150px; height: 150px; border: 1px solid var(--line); border-radius: 4px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--btn); font-size: 12px; }
     .img img { max-width: 100%; max-height: 100%; }
     .pick .img { border: 2px solid var(--ok); }
@@ -38,13 +42,15 @@
     <button data-all="1">tick all</button><button data-all="0">untick all</button>
     <button class="go" id="run">apply the ticked (<span id="n">{{ plan|length }}</span>)</button>
     <span id="msg" class="muted"></span>
+    <div id="progress" hidden><span id="ptext" class="muted"></span><div class="track"><div class="fill" id="pfill"></div></div>
+      <details id="stopped" hidden><summary class="bad">stopped, nothing changed (<span id="nstop">0</span>)</summary><ul id="slist" class="muted"></ul></details></div>
   </div>
   {% for p in plan %}
     <div class="row" data-id="{{ p.album_id }}" data-version="{{ p.version }}" data-path="{{ p.pick.path }}">
       <input type="checkbox" checked aria-label="apply to album {{ p.album_id }}">
       <div><div class="img">{% if p.current %}<img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.current|urlencode }}?size=300" alt="">{% else %}no cover{% endif %}</div><div class="muted name">now{% if p.current %}: {{ p.current }}{% if p.current_size[0] %} ({{ p.current_size[0] }}×{{ p.current_size[1] }}){% endif %}{% endif %}</div></div>
       <div class="pick"><div class="img"><img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.pick.path|urlencode }}?size=300" alt=""></div><div class="name">{{ p.pick.path }} ({{ p.pick.width }}×{{ p.pick.height }})</div></div>
-      <div class="about"><b>{{ p.albumartist }} - {{ p.album }}</b><div class="muted">album {{ p.album_id }} · {{ p.problems|join(", ") }}</div><div class="muted name">{{ p.folder }}</div></div>
+      <div class="about"><div class="state" data-state></div><b>{{ p.albumartist }} - {{ p.album }}</b><div class="muted">album {{ p.album_id }} · {{ p.problems|join(", ") }}</div><div class="muted name">{{ p.folder }}</div></div>
     </div>
   {% else %}
     <p class="muted">Nothing to fix this way{% if not plan %}: no odd album has a square image named as the front, or the library is not scanned yet{% endif %}.</p>
@@ -79,8 +85,40 @@
       msg.className = "ok";
       j.queued.forEach((q) => { const r = rows.find((x) => +x.dataset.id === q.album_id); if (r) { r.querySelector("input").checked = false; r.querySelector("input").disabled = true; } });
       count();
+      poll();
     } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; ev.target.disabled = false; }
   });
+
+  // the worker applies one at a time: the page asks how far it got
+  const WORDS = { queued: "queued", running: "applying…", done: "applied", stopped: "stopped", failed: "failed" };
+  let timer = null;
+  async function poll() {
+    clearTimeout(timer);
+    let j;
+    try { j = await (await fetch("/api/v1/covers/applies")).json(); } catch (e) { timer = setTimeout(poll, 10000); return; }
+    const n = (s) => j.counts[s] || 0;
+    const open = n("queued") + n("running"), ended = n("done") + n("stopped") + n("failed"), all = open + ended;
+    const box = document.getElementById("progress");
+    box.hidden = all === 0;
+    document.getElementById("ptext").textContent = all ? `cover applies (last 24 h): ${n("done")} applied · ${n("running")} applying · ${n("queued")} queued · ${n("stopped") + n("failed")} stopped` + (open ? "" : " · all finished") : "";
+    document.getElementById("pfill").style.width = all ? `${Math.round(100 * ended / all)}%` : "0";
+    const latest = {};
+    j.items.forEach((it) => { if (!(it.album_id in latest)) latest[it.album_id] = it; });
+    rows.forEach((r) => {
+      const it = latest[r.dataset.id], el = r.querySelector("[data-state]");
+      if (!it) { el.textContent = ""; return; }
+      el.textContent = `${WORDS[it.state] || it.state} (task ${it.task})` + (it.note && it.state !== "done" ? `: ${it.note}` : "");
+      el.className = "state " + (it.state === "done" ? "ok" : it.state === "stopped" || it.state === "failed" ? "bad" : "muted");
+      if (it.state !== "stopped" && it.state !== "failed") { r.querySelector("input").checked = false; r.querySelector("input").disabled = true; }
+    });
+    const bad = j.items.filter((it) => (it.state === "stopped" || it.state === "failed") && latest[it.album_id] === it);
+    document.getElementById("stopped").hidden = !bad.length;
+    document.getElementById("nstop").textContent = bad.length;
+    document.getElementById("slist").replaceChildren(...bad.map((it) => { const li = document.createElement("li"); li.textContent = `album ${it.album_id} (task ${it.task}): ${it.note}`; return li; }));
+    count();
+    if (open) timer = setTimeout(poll, 4000);
+  }
+  poll();
 </script>
 </body>
 </html>
