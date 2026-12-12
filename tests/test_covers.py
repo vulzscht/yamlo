@@ -488,3 +488,39 @@ def test_the_bulk_fix_picks_only_a_square_image_named_as_the_front(tmp_path):
     t = tasks.get(w.conn, j["queued"][0]["task"])
     assert t["kind"] == covers.APPLY and t["who"] == "alice"
     assert json.loads(t["args"])["choice"] == {"kind": "local", "path": "artwork/front.jpg"}
+
+
+def test_thumbnails_are_cached_and_big_decodes_wait_their_turn(tmp_path, monkeypatch):
+    from yamlo import covers_web
+
+    monkeypatch.setattr(covers_web.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    p = tmp_path / "scan.png"
+    img(p, 800, 600, fmt="PNG")
+    first = covers_web.thumb(str(p), 200, None)
+    assert Image.open(io.BytesIO(first)).size == (200, 150)
+    # the second time comes from the cache: no decode at all
+    monkeypatch.setattr("PIL.Image.open", lambda *a, **k: (_ for _ in ()).throw(AssertionError("decoded again")))
+    assert covers_web.thumb(str(p), 200, None) == first
+
+    monkeypatch.setattr(covers_web, "PIXEL_BUDGET", 10)
+    order, inside = [], threading.Event()
+
+    def big(name):
+        with covers_web.decoding(8):
+            order.append(f"{name} in")
+            inside.set()
+            if name == "a":
+                threading.Event().wait(0.2)
+            order.append(f"{name} out")
+
+    a = threading.Thread(target=big, args=("a",))
+    a.start()
+    inside.wait(2)
+    b = threading.Thread(target=big, args=("b",))
+    b.start()
+    a.join(2)
+    b.join(2)
+    assert order == ["a in", "a out", "b in", "b out"]
+    # one bigger than the whole budget still runs, alone
+    with covers_web.decoding(50):
+        pass

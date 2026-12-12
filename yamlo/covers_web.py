@@ -14,8 +14,13 @@ panel (`crop=left|right`). `/api/v1/covers/{id}/caa/{release|group}` passes
 the Cover Art Archive's thumbnail of the album's front through.
 """
 
+import contextlib
+import hashlib
 import io
 import json
+import os
+import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Header, Request
@@ -105,19 +110,61 @@ def where(state: str | None, problem: str | None) -> tuple[str, list]:
 ORDER = " ORDER BY state != 'odd', state = 'gone', json_array_length(problems) DESC, album_id"
 
 
+# Decoding a scan takes about 4 bytes a pixel, and a page asks for hundreds of
+# thumbnails at once (the server runs them in parallel threads): the pixels
+# being decoded at one time are held to a budget; a scan bigger than the
+# budget waits until it is alone. Thumbnails are cached in the (throwaway)
+# /tmp, by the file's path, size and mtime.
+PIXEL_BUDGET = 40_000_000
+_budget = threading.Condition()
+_in_flight = [0]
+
+
+@contextlib.contextmanager
+def decoding(pixels: int):
+    with _budget:
+        _budget.wait_for(lambda: _in_flight[0] == 0 or _in_flight[0] + pixels <= PIXEL_BUDGET)
+        _in_flight[0] += pixels
+    try:
+        yield
+    finally:
+        with _budget:
+            _in_flight[0] -= pixels
+            _budget.notify_all()
+
+
+def thumb_cache(path: str, size: int | None, side: str | None) -> str:
+    st = os.stat(path)
+    raw = f"{path}\0{st.st_size}\0{st.st_mtime_ns}\0{size}\0{side}"
+    d = os.path.join(tempfile.gettempdir(), "yamlo-thumbs")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, hashlib.sha1(raw.encode("utf-8", "surrogateescape")).hexdigest() + ".jpg")
+
+
 def thumb(data_or_path, size: int | None, side: str | None) -> bytes:
     from PIL import Image, ImageOps
 
+    cached = thumb_cache(data_or_path, size, side) if isinstance(data_or_path, str) else None
+    if cached and os.path.exists(cached):
+        with open(cached, "rb") as fh:
+            return fh.read()
     with Image.open(data_or_path) as im:
         im.draft("RGB", (size * 2, size * 2) if size else im.size)
-        im = ImageOps.exif_transpose(im)
-        if side:
-            im = im.crop(covers.crop_box(im.size[0], im.size[1], side))
-        im = im.convert("RGB")
-        im.thumbnail((size or 1200, size or 1200))
-        out = io.BytesIO()
-        im.save(out, "JPEG", quality=85)
-    return out.getvalue()
+        with decoding(im.size[0] * im.size[1]):
+            im = ImageOps.exif_transpose(im)
+            if side:
+                im = im.crop(covers.crop_box(im.size[0], im.size[1], side))
+            im = im.convert("RGB")
+            im.thumbnail((size or 1200, size or 1200))
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=85)
+    data = out.getvalue()
+    if cached:
+        tmp = f"{cached}.{os.getpid()}.{threading.get_ident()}.part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, cached)
+    return data
 
 
 def register(app: FastAPI, settings, status, who) -> None:
