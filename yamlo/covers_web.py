@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import covers, db, tasks
+from . import covers, db, tasks, thumbs
 from .net import COVERARTARCHIVE, NetError
 from .review import UUID, Refused
 from .review_web import IMAGE_TYPES, idempotent
@@ -115,7 +115,7 @@ ORDER = " ORDER BY state != 'odd', state = 'gone', json_array_length(problems) D
 # being decoded at one time are held to a budget; a scan bigger than the
 # budget waits until it is alone. Thumbnails are cached in the (throwaway)
 # /tmp, by the file's path, size and mtime.
-PIXEL_BUDGET = 40_000_000
+PIXEL_BUDGET = 16_000_000
 _budget = threading.Condition()
 _in_flight = [0]
 
@@ -142,28 +142,27 @@ def thumb_cache(path: str, size: int | None, side: str | None) -> str:
 
 
 def thumb(data_or_path, size: int | None, side: str | None) -> bytes:
-    from PIL import Image, ImageOps
+    """A JPEG thumbnail (thumbs.render), from the cache when it is there; a
+    big non-JPEG is rendered in a capped child (thumbs.TooBig when it does
+    not fit)."""
+    from PIL import Image
 
-    cached = thumb_cache(data_or_path, size, side) if isinstance(data_or_path, str) else None
-    if cached and os.path.exists(cached):
+    if not isinstance(data_or_path, str):
+        with Image.open(io.BytesIO(data_or_path) if isinstance(data_or_path, bytes) else data_or_path) as im:
+            px = im.size[0] * im.size[1]
+        with decoding(px):
+            return thumbs.render(data_or_path, size, side)
+    cached = thumb_cache(data_or_path, size, side)
+    if os.path.exists(cached):
         with open(cached, "rb") as fh:
             return fh.read()
-    with Image.open(data_or_path) as im:
-        im.draft("RGB", (size * 2, size * 2) if size else im.size)
-        with decoding(im.size[0] * im.size[1]):
-            im = ImageOps.exif_transpose(im)
-            if side:
-                im = im.crop(covers.crop_box(im.size[0], im.size[1], side))
-            im = im.convert("RGB")
-            im.thumbnail((size or 1200, size or 1200))
-            out = io.BytesIO()
-            im.save(out, "JPEG", quality=85)
-    data = out.getvalue()
-    if cached:
-        tmp = f"{cached}.{os.getpid()}.{threading.get_ident()}.part"
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, cached)
+    child, px = thumbs.needs_child(data_or_path, size)
+    with decoding(px):
+        data = (thumbs.in_child if child else thumbs.render)(data_or_path, size, side)
+    tmp = f"{cached}.{os.getpid()}.{threading.get_ident()}.part"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, cached)
     return data
 
 
@@ -332,6 +331,8 @@ def register(app: FastAPI, settings, status, who) -> None:
             return FileResponse(target, media_type=IMAGE_TYPES[ext_of(target)], headers=IMG_HEADERS)
         try:
             data = thumb(target, min(max(size, 64), 1200) if size else None, crop)
+        except thumbs.TooBig:
+            raise Refused("too-big", "the image is too big to preview here; open it full size", 413) from None
         except Exception:  # noqa: BLE001 -- an image Pillow cannot read
             raise Refused("unreadable", "the image cannot be read", 415) from None
         return Response(data, media_type="image/jpeg", headers=IMG_HEADERS)

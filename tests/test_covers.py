@@ -524,3 +524,26 @@ def test_thumbnails_are_cached_and_big_decodes_wait_their_turn(tmp_path, monkeyp
     # one bigger than the whole budget still runs, alone
     with covers_web.decoding(50):
         pass
+
+
+def test_a_big_png_renders_in_a_capped_child_and_too_big_says_so(tmp_path, monkeypatch):
+    from yamlo import covers_web, thumbs
+
+    monkeypatch.setattr(covers_web.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    p = tmp_path / "big.png"
+    img(p, 6000, 5000, fmt="PNG")  # 30 Mpx: about 90 MB decoded
+    j = tmp_path / "big.jpg"
+    img(j, 4000, 3000)
+    assert thumbs.needs_child(str(p), 300) == (True, 30_000_000)
+    child, px = thumbs.needs_child(str(j), 300)
+    assert not child and px < 4000 * 3000  # a JPEG counts at its draft scale
+    seen = []
+    real = thumbs.in_child
+    monkeypatch.setattr(thumbs, "in_child", lambda *a: seen.append(a) or real(*a))
+    out = covers_web.thumb(str(p), 200, "left")
+    assert seen and Image.open(io.BytesIO(out)).size[0] <= 200
+    # a child out of memory answers 413, and the server lives on
+    monkeypatch.setattr(thumbs, "CHILD_BYTES", 120 << 20)
+    os.remove(covers_web.thumb_cache(str(p), 200, "left"))
+    with pytest.raises(thumbs.TooBig):
+        covers_web.thumb(str(p), 200, "left")
