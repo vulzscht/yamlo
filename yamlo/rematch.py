@@ -432,13 +432,15 @@ tasks.kind(KIND, [("aside", step_aside), ("import", step_import), ("back", step_
 
 
 def open_task(conn, album_id: int) -> dict | None:
-    """A rematch or set-albumartist task still open for this album: queued,
-    running, or failed (a failed re-match may hold the extras aside: resume
-    it)."""
+    """A rematch, set-albumartist or split-pair task still open for this
+    album: queued, running, or failed (a failed re-match may hold the extras
+    aside: resume it)."""
     r = conn.execute(
-        "SELECT id, kind, state FROM tasks WHERE kind IN ('rematch', 'set-albumartist')"
-        " AND state IN ('queued', 'running', 'failed') AND json_extract(args, '$.album') = ?",
-        (int(album_id),),
+        "SELECT id, kind, state FROM tasks WHERE state IN ('queued', 'running', 'failed') AND ("
+        "(kind IN ('rematch', 'set-albumartist') AND json_extract(args, '$.album') = ?)"
+        " OR (kind = 'split-pair' AND EXISTS (SELECT 1 FROM json_each(tasks.args, '$.albums') WHERE value = ?)))"
+        " ORDER BY id LIMIT 1",
+        (int(album_id), int(album_id)),
     ).fetchone()
     return dict(r) if r else None
 

@@ -40,6 +40,7 @@
   <div id="msg" class="muted"></div>
   <div class="wrap"><table id="albums"></table></div>
   <div id="album"></div>
+  <div id="suspects"></div>
   <p class="muted">{{ who }}</p>
 </main>
 <script>
@@ -69,7 +70,7 @@
       const a = await call(`/api/v1/library/albums/${id}`);
       document.querySelectorAll("tr.pick").forEach((tr) => tr.classList.toggle("chosen", tr.dataset.id === String(id)));
       document.getElementById("album").innerHTML = `<h2>${esc(a.albumartist)} – ${esc(a.album)} <span class="muted">album ${a.id}</span></h2>` +
-        `<div class="muted mono">${esc(a.folder)}</div><div class="muted">release ${esc(a.mb_albumid || "none")} · ${a.tracks} tracks</div>` +
+        `<div class="muted mono">${esc(a.folder)}</div><div class="muted">release ${a.mb_albumid ? `<a href="https://musicbrainz.org/release/${esc(a.mb_albumid)}" target="_blank" rel="noopener">${esc(a.mb_albumid)}</a> (its release group lists the other releases)` : "none"} · ${a.tracks} tracks</div>` +
         `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th><th class="n">length</th><th>format</th><th>file</th></tr>` +
         a.items.map((i) => `<tr><td>${esc(i.disc)}</td><td>${esc(i.track)}</td><td>${esc(i.title)}</td><td>${esc(i.artist)}</td><td>${esc(i.albumartist)}</td>` +
           `<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
@@ -101,13 +102,40 @@
       });
     } catch (e) { say(String(e.message || e), true); }
   }
+  // with no search: the re-match candidates
+  let sTimer = null;
+  async function suspects() {
+    clearTimeout(sTimer);
+    const box = document.getElementById("suspects");
+    try {
+      const j = await call("/api/v1/library/suspects");
+      const p = j.progress;
+      const row = (a, cells) => `<tr class="pick" data-id="${a.id}"><td>${a.id}</td><td>${esc(a.albumartist)}</td><td>${esc(a.album)}</td>${cells}<td class="mono">${esc(a.folder)}</td></tr>`;
+      const off = (x, y) => `<span class="${x === y ? "" : "bad"}">${x} / ${y}</span>`;
+      box.innerHTML = `<h2>Re-match candidates</h2><p class="muted">Matched albums checked against their MusicBrainz release: ${p.checked} of ${p.matched}` +
+        (p.errors ? `, <span class="bad">${p.errors} not answered</span> (checked again next run)` : "") + ". " +
+        (p.task ? `task ${p.task.id} is ${p.task.state}… (the list grows as it goes)` : `<button id="check">check ${p.checked ? "the new and changed" : "every"} album</button>` +
+          (p.checked ? ` <button id="again">check all again</button>` : "")) +
+        ` A suspect's track count, disc count, titles or lengths differ from its release: click one, compare, and re-match it to the right release.</p>` +
+        `<h2>Suspect matches (${j.suspects.length})</h2><div class="wrap"><table><tr><th>#</th><th>album artist</th><th>album</th><th class="n">tracks here / release</th><th class="n">discs</th><th class="n">titles off</th><th class="n">lengths off</th><th>folder</th></tr>` +
+        j.suspects.map((s) => row(s, `<td class="n">${off(s.count.album, s.count.release)}</td><td class="n">${off(s.discs.album, s.discs.release)}</td><td class="n">${s.titles_differ || ""}</td><td class="n">${s.lengths_differ || ""}</td>`)).join("") + "</table></div>" +
+        `<h2>No release: imported as-is (${j.as_is.length})</h2><div class="wrap"><table><tr><th>#</th><th>album artist</th><th>album</th><th class="n">tracks</th><th>folder</th></tr>` +
+        j.as_is.map((a) => row(a, `<td class="n">${a.tracks}</td>`)).join("") + "</table></div>";
+      box.querySelectorAll("tr.pick").forEach((tr) => tr.addEventListener("click", () => { show(tr.dataset.id); window.scrollTo(0, 0); }));
+      for (const [id, again] of [["check", false], ["again", true]]) {
+        const b = document.getElementById(id);
+        if (b) b.addEventListener("click", async () => { b.disabled = true; try { await call("/api/v1/library/check", { again }); suspects(); } catch (e) { say(String(e.message || e), true); } });
+      }
+      if (p.task) sTimer = setTimeout(suspects, 15000);
+    } catch (e) { box.innerHTML = `<p class="bad">${esc(e.message || e)}</p>`; }
+  }
   const form = document.getElementById("search");
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     history.replaceState(null, "", `?query=${encodeURIComponent(form.query.value)}`);
     search(form.query.value);
   });
-  if (form.query.value) search(form.query.value);
+  if (form.query.value) search(form.query.value); else suspects();
 </script>
 </body>
 </html>

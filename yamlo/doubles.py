@@ -17,6 +17,9 @@ release sits in one row, side by side):
                     folder in the inbox) beside the library's album(s)
   source 'import'   an earlier tool's `resolve.tsv` rows with the verdict
                     `different` (`yamlo import-doubles`)
+  source 'split'    two albums of two releases that are one album twice,
+                    put here from Split albums (split_pair.py); keyed
+                    "split:<id>+<id>", not by one release
 
 `copies` is a list, one dict per copy: `id` ("album:<beets id>" for an album
 of the library, "card:<card id>" or "folder:<md5>" for a refused candidate),
@@ -708,8 +711,8 @@ def plan_quarantine(conn, settings, target: str) -> dict:
                 checks.append(f"album {aid}: no copy would be left, skipped")
             elif c.get("dir") and os.path.normpath(d["dir"]) != os.path.normpath(c["dir"]):
                 checks.append(f"album {aid}: changed since the doubles plan, skipped")
-            elif d["mbid"] != row["mbid"]:
-                checks.append(f"album {aid}: not of release {row['mbid']}, skipped")
+            elif d["mbid"] != (c.get("mbid") or row["mbid"]):  # a split row's copies are of two releases
+                checks.append(f"album {aid}: not of release {c.get('mbid') or row['mbid']}, skipped")
             elif not library_dir or not picks.under(d["dir"], library_dir) or d["dir"] == library_dir:
                 checks.append(f"album {aid}: {d['dir']} is not under the library, skipped")
             elif set(picks.audio_files(d["dir"])) - set(d["paths"]):

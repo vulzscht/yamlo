@@ -321,6 +321,7 @@ def missing_report(nd: "Navidrome", settings, work_dir: str, limit: int = MISSIN
         return {**m, "counts": {}}
     root = str(settings.library_dir) if settings.library_dir else None
     logs = move_logs(work_dir) + sorted(glob.glob(os.path.join(glob.escape(work_dir), "rematch", "*", "moves.tsv")))
+    logs += sorted(glob.glob(os.path.join(glob.escape(work_dir), "splits", "moves.tsv")))
     for pattern in getattr(settings, "move_logs", ()) or ():
         logs += sorted(glob.glob(pattern))
     rows = match_missing(m["files"], read_moves(work_dir, logs), root, read_folder_moves(work_dir))

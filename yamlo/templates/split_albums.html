@@ -25,6 +25,11 @@
     td.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
     .wrap { overflow-x: auto; }
     #msg { min-height: 1.5em; }
+    td.actions button { margin-bottom: 4px; white-space: nowrap; }
+    .plan { margin-top: 6px; }
+    .plan select, .plan input { font-size: 13px; }
+    .plan input { width: 340px; max-width: 100%; }
+    .ok { color: #067647; }
   </style>
 </head>
 <body>
@@ -48,13 +53,16 @@
   </table></div>
 
   <h2>Folders with several albums ({{ r.folders|length }})</h2>
+  <p class="muted">Two beets albums in one folder. <b>separate editions</b>: two releases that belong apart (a single's CD1 and CD2, two editions): one album's audio moves into a folder of its own beside this one. <b>same album → Doubles</b>: one album twice (an ALAC copy beside the FLAC, a reissue): the copy Doubles would not keep moves out the same way, then the pair is on <a href="/doubles">Doubles</a>, where you keep one; the other goes to the quarantine only when you run that on <a href="/deletes">Deletes</a>. Nothing is deleted here; the other files (rip/, artwork/, the cover) stay in this folder.</p>
   <div class="wrap"><table>
-    <tr><th>folder</th><th>albums (id, album artist, title, release, tracks here)</th></tr>
+    <tr><th>folder</th><th>albums (id, album artist, title, release, tracks here)</th><th></th></tr>
     {% for f in r.folders %}
-      <tr><td class="mono">{{ f.folder }}</td>
-        <td>{% for a in f.albums %}<div><a href="/library?query={{ a.id }}">{{ a.id }}</a> · {{ a.albumartist or "(no album artist)" }} · {{ a.title }} · <span class="muted">{{ a.mb_albumid or "no release" }}</span> · {{ a.tracks }}</div>{% endfor %}</td></tr>
+      <tr data-folder="{{ f.folder }}" data-albums="{{ f.albums|map(attribute='id')|join(',') }}"><td class="mono">{{ f.folder }}</td>
+        <td>{% for a in f.albums %}<div><a href="/library?query={{ a.id }}">{{ a.id }}</a> · {{ a.albumartist or "(no album artist)" }} · {{ a.title }} · <span class="muted">{{ a.mb_albumid or "no release" }}</span> · {{ a.tracks }}</div>{% endfor %}
+          <div class="plan"></div></td>
+        <td class="actions"><button data-double="0">separate editions</button><br><button data-double="1">same album → Doubles</button></td></tr>
     {% else %}
-      <tr><td colspan="2" class="muted">None.</td></tr>
+      <tr><td colspan="3" class="muted">None.</td></tr>
     {% endfor %}
   </table></div>
 
@@ -82,6 +90,39 @@
       f.querySelector("button").disabled = true;
     } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
   }));
+
+  // a folder of several albums: what moves where (a dry run), then the task
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  async function pair(body) {
+    const r = await fetch("/api/v1/split-albums/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.status);
+    return j;
+  }
+  document.querySelectorAll("tr[data-folder]").forEach((tr) => {
+    const folder = tr.dataset.folder, albums = tr.dataset.albums.split(",").map(Number), box = tr.querySelector(".plan");
+    async function preview(double, move, name) {
+      try {
+        const p = await pair({ folder, albums, move, name, double, dry_run: true });
+        box.innerHTML = `<div>${double ? "same album: " : ""}move <select name="move">${albums.map((a) => `<option value="${a}"${a === p.move ? " selected" : ""}>album ${a}</option>`).join("")}</select>` +
+          ` <span class="muted">(${esc(p.formats)}, ${p.tracks} tracks, ${p.files.length} files to move)</span></div>` +
+          `<div>into <input name="name" value="${esc(p.name)}"> <button name="go">${double ? "move, then to Doubles" : "move"}</button> <button name="cancel">cancel</button></div>` +
+          (double ? `<div class="muted">the pair then shows on Doubles; you keep one there</div>` : "");
+        box.querySelector("select").addEventListener("change", (ev) => preview(double, Number(ev.target.value), ""));
+        box.querySelector("[name=cancel]").addEventListener("click", () => { box.innerHTML = ""; });
+        box.querySelector("[name=go]").addEventListener("click", async (ev) => {
+          ev.target.disabled = true;
+          try {
+            const move = Number(box.querySelector("select").value), name = box.querySelector("[name=name]").value;
+            const t = await pair({ folder, albums, move, name, double });
+            box.innerHTML = `<span class="ok">task ${t.task} queued</span>: album ${move} moves into ${esc(name)}${double ? `, then the pair is on <a href="/doubles">Doubles</a>` : ""} (<a href="/api/v1/tasks/${t.task}">task ${t.task}</a>)`;
+            tr.querySelectorAll(".actions button").forEach((b) => { b.disabled = true; });
+          } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; ev.target.disabled = false; }
+        });
+      } catch (e) { box.innerHTML = `<span class="bad">${esc(e.message || e)}</span>`; }
+    }
+    tr.querySelectorAll(".actions button").forEach((b) => b.addEventListener("click", () => preview(b.dataset.double === "1", null, "")));
+  });
 </script>
 </body>
 </html>

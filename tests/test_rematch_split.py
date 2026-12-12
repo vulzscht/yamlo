@@ -364,3 +364,103 @@ def test_the_album_artist_through_beets_and_the_guarded_write(tmp_path):
     res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()["result"])
     assert (res["written"], res["already"]) == (0, 3)
     assert lock_holder(str(tmp_path / "work")) == ""
+
+
+def test_the_library_check_lists_suspects_and_albums_without_a_release(tmp_path, monkeypatch):
+    from yamlo import suspects
+
+    lib = small_library(tmp_path / "library.db", [(1, "Album", "Fixture Artist", REL, 1999),
+                                                  (2, "Other", "Q", None, None),
+                                                  (3, "Fine", "Fixture Artist", UNKNOWN, 2001)],
+                        three_tracks() + three_tracks(3, "/lib/A/Fine")
+                        + [(2, "/lib/O/Other/01.flac", "x", "Q", "Q", 1, 1, 2.0)])  # fmt: skip
+    s = settings_for(tmp_path, beets_library=lib)
+    fine = {**RELEASE, "id": UNKNOWN, "media": [{"position": 1, "format": "CD", "tracks": [
+        track(1, "One", 4.0), track(2, "Two", 5.6), track(3, "Three", 9.9)]}]}  # fmt: skip
+    calls = []
+    monkeypatch.setattr(rematch, "fetch_release", lambda st, mbid: calls.append(mbid) or (RELEASE if mbid == REL
+                                                                                          else fine))  # fmt: skip
+    client = TestClient(create_app(s))
+    w = Worker(s, name="w")
+    r = client.get("/api/v1/library/suspects").json()
+    assert [a["id"] for a in r["as_is"]] == [2] and r["suspects"] == []
+    assert r["progress"] == {"checked": 0, "matched": 2, "errors": 0, "task": None}
+    t = client.post("/api/v1/library/check", json={}, headers=ME).json()["task"]
+    assert client.post("/api/v1/library/check", json={}, headers=ME).json()["rule"] == "task-open"
+    assert w.run_once() == "done" and tasks.get(w.conn, t)["state"] == "done"
+    r = client.get("/api/v1/library/suspects").json()
+    # album 1: "Two" against "Two (Remix)", and 9.9 s against 3.2 s; album 3 matches its release
+    assert [(x["id"], x["titles_differ"], x["lengths_differ"]) for x in r["suspects"]] == [(1, 1, 1)]
+    assert r["progress"]["checked"] == 2 and sorted(calls) == sorted([REL, UNKNOWN])
+    # a second check asks MusicBrainz for nothing; `again` asks for both
+    calls.clear()
+    client.post("/api/v1/library/check", json={}, headers=ME)
+    assert w.run_once() == "done" and calls == []
+    client.post("/api/v1/library/check", json={"again": True}, headers=ME)
+    assert w.run_once() == "done" and len(calls) == 2
+    assert 'id="suspects"' in client.get("/library", headers=ME).text
+    assert os.path.exists(suspects.state_path(s))
+
+
+@needs_tools
+def test_a_split_pair_moves_one_album_out_and_goes_to_doubles(tmp_path):
+    from yamlo import doubles, split_pair
+
+    s = settings_for(tmp_path)
+    w = Worker(s, name="w")
+    b, folder, first = imported_album(tmp_path, s)
+    # a second copy of the album, its files then put into the first one's folder
+    src = tmp_path / "music" / "B" / "Album"
+    fixtures._tracks(src, "flac", fixtures.FLAC)
+    assert b.import_folders([str(src)], overlay="move", as_is=True, sets={"wave": "test"}).returncode == 0
+    lib = doubles.open_library(s)
+    second = max(a.id for a in lib.albums())
+    with lib.transaction():
+        for n, a in ((first, "r1"), (second, "r2")):
+            al = lib.get_album(n)
+            al.mb_albumid = a
+            al.store()
+        for i in lib.get_album(second).items():
+            dst = os.path.join(folder, "x " + os.path.basename(os.fsdecode(i.path)))
+            os.rename(os.fsdecode(i.path), dst)
+            i.path = os.fsencode(dst)
+            i.store()
+    before = {os.path.basename(p): audio_hash(p) for p in sorted(os.path.join(folder, f) for f in os.listdir(folder))
+              if p.endswith(".flac")}  # fmt: skip
+    client = TestClient(create_app(s))
+    rep = client.get("/api/v1/split-albums").json()
+    assert [sorted(a["id"] for a in f["albums"]) for f in rep["folders"]] == [[first, second]]
+    body = {"folder": folder, "albums": [first, second], "double": True}
+    # a hard-linked file: refused, nothing moved
+    some = next(os.path.join(folder, f) for f in os.listdir(folder) if f.startswith("x "))
+    os.link(some, tmp_path / "seeding.flac")
+    r = client.post("/api/v1/split-albums/pair?dry_run=true", json=body, headers=ME)
+    assert (r.status_code, r.json()["rule"]) == (409, "hard-linked")
+    os.remove(tmp_path / "seeding.flac")
+    p = client.post("/api/v1/split-albums/pair?dry_run=true", json=body, headers=ME).json()
+    assert p["move"] == second and p["name"] == f"{os.path.basename(folder)} [album {second}]" and len(p["files"]) == 3
+    assert client.post("/api/v1/split-albums/pair?dry_run=true", json={**body, "name": "a/b"},
+                       headers=ME).json()["rule"] == "bad-name"  # fmt: skip
+    tid = client.post("/api/v1/split-albums/pair", json={**body, "name": "Album [CD2]"}, headers=ME).json()["task"]
+    r = client.post(f"/api/v1/library/albums/{second}/rematch", json={"release": REL}, headers=ME)
+    assert r.json()["rule"] == "task-open"
+    assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+    target = os.path.join(os.path.dirname(folder), "Album [CD2]")
+    moved = sorted(os.listdir(target))
+    assert len(moved) == 3 and all(f.startswith("x ") for f in moved)
+    assert not any(f.startswith("x ") for f in os.listdir(folder))
+    after = {f: audio_hash(os.path.join(target, f)) for f in moved}
+    assert after == {f: before[f] for f in moved}  # renamed, not rewritten
+    conn = library.connect_ro(b.library_db)
+    assert library.album(conn, second, b.library_dir)["folder"] == target
+    conn.close()
+    log = os.path.join(s.work_dir, "splits", "moves.tsv")
+    assert len(open(log).read().splitlines()) == 3
+    assert client.get("/api/v1/split-albums").json()["folders"] == []
+    # on Doubles: the same audio, so the copy that moved out may go
+    row = w.conn.execute("SELECT * FROM doubles WHERE source = 'split'").fetchone()
+    assert row["mbid"] == f"split:{first}+{second}" and row["state"] == "ready" and row["keep"] == f"album:{first}"
+    q = doubles.plan_quarantine(w.conn, s, str(row["id"]))
+    assert [m["from"] for m in q["moves"]] == [target] and q["checks"] == []
+    # a navidrome scan was asked for (when configured); the task records the move
+    assert split_pair.KIND == tasks.get(w.conn, tid)["kind"]

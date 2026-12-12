@@ -17,6 +17,18 @@ write would do and writes nothing; a request that makes a task takes an
   POST /api/v1/library/albums/{id}/albumartist {"value"}: a `set-albumartist`
                                               task; dry_run: each item's
                                               album artist now and after
+  POST /api/v1/split-albums/pair              {"folder", "albums", "move",
+                                              "name", "double"}: a
+                                              `split-pair` task (one album
+                                              into its own folder; double:
+                                              the pair on Doubles); dry_run:
+                                              which album moves where
+  GET  /api/v1/library/suspects               albums without a release, the
+                                              suspects of the last check,
+                                              its progress
+  POST /api/v1/library/check                  {"again"}: a `library-check`
+                                              task (each matched album
+                                              against its release)
 
 A re-match moves and tags files but deletes nothing, so an agent's write
 token may ask for one (deletes stay a person's).
@@ -29,7 +41,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import db, library, rematch, splits
+from . import db, library, rematch, split_pair, splits, suspects
 from .net import NetError
 from .review import Refused
 from .review_web import idempotent
@@ -45,6 +57,19 @@ class RematchBody(BaseModel):
 class AlbumArtistBody(BaseModel):
     value: str
     dry_run: bool = False
+
+
+class PairBody(BaseModel):
+    folder: str
+    albums: list[int]
+    move: int | None = None
+    name: str = ""
+    double: bool = False
+    dry_run: bool = False
+
+
+class CheckBody(BaseModel):
+    again: bool = False
 
 
 def register(app: FastAPI, settings, status, who) -> None:
@@ -135,6 +160,57 @@ def register(app: FastAPI, settings, status, who) -> None:
         """Albums without one album artist, folders of several albums, and
         (moves=true) source folders whose files went to two albums."""
         return report(moves)
+
+    @app.post("/api/v1/split-albums/pair")
+    def api_pair(body: PairBody, request: Request, dry_run: bool = False,
+                 idempotency_key: str | None = Header(None)) -> dict:  # fmt: skip
+        """One album of a shared folder into a folder of its own (a task: it
+        moves files, deletes none); double: then the pair on Doubles."""
+        p = split_pair.plan(settings, body.folder, body.albums, body.move, body.name)
+        if dry_run or body.dry_run:
+            return {"dry_run": True, "double": body.double, **p}
+        c = conn()
+        try:
+
+            def create():
+                for aid in p["albums"]:
+                    not_busy(c, aid)
+                t = split_pair.queue(c, p["folder"], p["albums"], p["move"], p["name"], body.double, who=who(request))
+                return t, who(request)
+
+            key = f"POST /split-albums/pair {p['folder']} {p['move']} {p['name']} {body.double}"
+            return idempotent(c, idempotency_key, key, create)
+        finally:
+            c.close()
+
+    @app.get("/api/v1/library/suspects")
+    def api_suspects() -> dict:
+        """Albums without a release; the suspects of the last check (a track
+        count, disc count, title or length off from the release); its progress."""
+        path = library.db_path(settings)
+        if path is None or not path.is_file():
+            raise Refused("no-library", "beets' library database is not there", 503)
+        c = conn()
+        try:
+            return suspects.report(settings, path, c)
+        finally:
+            c.close()
+
+    @app.post("/api/v1/library/check")
+    def api_check(body: CheckBody, request: Request, idempotency_key: str | None = Header(None)) -> dict:
+        """Check each matched album against its release (reads only)."""
+        c = conn()
+        try:
+
+            def create():
+                t = suspects.open_task(c)
+                if t:
+                    raise Refused("task-open", f"task {t['id']} (library-check) is {t['state']}", 409)
+                return suspects.queue(c, body.again, who=who(request)), who(request)
+
+            return idempotent(c, idempotency_key, f"POST /library/check {body.again}", create)
+        finally:
+            c.close()
 
     @app.post("/api/v1/library/albums/{album_id}/albumartist")
     def api_albumartist(album_id: int, body: AlbumArtistBody, request: Request, dry_run: bool = False,
