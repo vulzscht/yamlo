@@ -213,6 +213,17 @@ def test_crop_geometry_and_the_new_image():
     assert covers.prepare(small.getvalue()) == small.getvalue()  # a JPEG that fits is kept byte for byte
     with pytest.raises(tasks.Stopped):
         covers.prepare(b"not an image")
+    # a square a person drew
+    out = Image.open(io.BytesIO(covers.prepare(buf.getvalue(), box=[1200, 100, 1900, 800])))
+    assert out.size == (700, 700) and max(range(3), key=lambda i: out.getpixel((350, 350))[i]) == 2
+    with pytest.raises(tasks.Stopped, match="outside the image"):
+        covers.prepare(buf.getvalue(), box=[1500, 0, 2500, 1000])
+    assert covers.check_box(["0", 0, 400, 410]) == [0, 0, 400, 410]
+    for bad in ([0, 0, 100, 100], [0, 0, 800, 400], [-5, 0, 395, 400], [0, 0, 400], "x", None):
+        with pytest.raises(Refused) as e:
+            covers.check_box(bad)
+        assert e.value.rule == "bad-box"
+    assert covers.SLEEVE[0] <= 3400 / 1476 <= covers.SLEEVE[1]  # a single's sleeve scanned with its margins
 
 
 # --- apply ---------------------------------------------------------------------------------------------
@@ -274,6 +285,23 @@ def test_apply_keeps_the_old_cover_and_embeds_the_new_one(album):
     apply(w, {"kind": "local", "path": "artwork/inlay.png"})
     assert (folder / "artwork" / "cover (replaced, was the cover) 2.jpg").read_bytes() == new
     assert not list(folder.glob(".*yamlo*")) and not os.path.exists(os.path.join(s.work_dir, "lock"))
+
+
+@needs_audio
+def test_a_drawn_square_is_cut_from_the_image_and_the_image_is_not_touched(album):
+    s, w, folder, tracks = album
+    src = folder / "artwork" / "inlay.png"
+    before = (src.read_bytes(), os.stat(src).st_mtime_ns)
+    apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [100, 50, 500, 450]})
+    assert (src.read_bytes(), os.stat(src).st_mtime_ns) == before
+    assert Image.open(folder / "cover.jpg").size == (400, 400)
+    assert len(pictures(tracks[0])) == 1
+    assert json.loads(rows(w.conn)[7]["decision"])["choice"]["box"] == [100, 50, 500, 450]
+    # past the image's edge: stopped before anything changed
+    cover = (folder / "cover.jpg").read_bytes()
+    tid = apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [400, 0, 800, 400]}, outcome="stopped")
+    assert "outside the image" in tasks.get(w.conn, tid)["note"]
+    assert (folder / "cover.jpg").read_bytes() == cover and (src.read_bytes(), os.stat(src).st_mtime_ns) == before
 
 
 @needs_audio
@@ -347,6 +375,8 @@ def test_the_image_route_serves_only_the_albums_folder(library, tmp_path):
         assert r.status_code in (403, 404) and r.json().get("rule") == rule, (path, r.status_code, r.text)
     page = client.get("/covers")
     assert page.status_code == 200 and "image/cover.jpg" in page.text and "non-square" in page.text
+    # a crop button on an image big enough for a square, none on a smaller one
+    assert 'data-crop="artwork/front.png"' in page.text and 'data-crop="artwork/disc-edge.jpg"' not in page.text
 
 
 def test_apply_api_versions_tokens_and_choices(library):
@@ -366,6 +396,7 @@ def test_apply_api_versions_tokens_and_choices(library):
                       ({"kind": "url", "url": "http://127.0.0.1/x.jpg"}, "url-not-public"),
                       ({"kind": "local", "path": "../One/cover.jpg"}, "outside-folder"),
                       ({"kind": "local", "path": "cover.jpg"}, "is-the-cover"),
+                      ({"kind": "crop", "path": "cover.jpg", "box": [0, 0, 50, 50]}, "bad-box"),
                       ({"kind": "caa-release"}, "no-release"), ({"kind": "search"}, "bad-choice")):  # fmt: skip
         r = client.post(url, json=bad, headers={"If-Match": str(v)})
         assert r.json().get("rule") == rule, (bad, r.text)

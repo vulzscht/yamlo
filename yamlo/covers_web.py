@@ -42,12 +42,14 @@ IMG_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options
 
 
 class ChoiceBody(BaseModel):
-    """kind: local | crop (path in the album's folder; side left|right for a
-    crop) | caa-release | caa-group | url (url) | clear | keep."""
+    """kind: local | crop (path in the album's folder; side left|right, or
+    box [x0, y0, x1, y1] a square in the image's pixels) | caa-release |
+    caa-group | url (url) | clear | keep."""
 
     kind: str
     path: str | None = None
     side: str | None = None
+    box: list[int] | None = None
     url: str | None = None
 
 
@@ -209,7 +211,7 @@ def register(app: FastAPI, settings, status, who) -> None:
         pages = max(1, -(-data["total"] // PAGE))
         ctx = {"d": data, "state": state, "problem": problem, "page": min(page, pages), "pages": pages,
                "states": STATES, "problem_names": covers.PROBLEMS, "who": who(request), "busy": busy,
-               "scan": dict(scan) if scan else None}  # fmt: skip
+               "box_min": covers.BOX_MIN, "scan": dict(scan) if scan else None}  # fmt: skip
         return TEMPLATES.TemplateResponse(request, "covers.html", ctx)
 
     @app.get("/api/v1/covers")

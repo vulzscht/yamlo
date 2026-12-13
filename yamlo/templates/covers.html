@@ -30,6 +30,12 @@
     button.danger { border-color: var(--bad); color: var(--bad); }
     input[type=url] { font: inherit; font-size: 13px; width: 340px; padding: 1px 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
     #msg { min-height: 1.5em; }
+    .cropper { margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
+    .cropper .stage { position: relative; display: inline-block; user-select: none; touch-action: none; cursor: crosshair; line-height: 0; }
+    .cropper .stage img { max-width: min(760px, 92vw); max-height: 560px; display: block; }
+    .cropper .sq { position: absolute; border: 2px solid #fff; outline: 1px solid #000; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); cursor: move; }
+    .cropper canvas { width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 4px; }
+    .cropper .side { font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
     a { color: inherit; }
   </style>
 </head>
@@ -68,6 +74,7 @@
           <div class="img">{% if cur.path %}<img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ cur.path|urlencode }}?size=360" alt="">{% else %}<span class="muted">no cover</span>{% endif %}</div>
           <div><b>current</b>{% if cur.exists %} · {{ cur.width or '?' }}×{{ cur.height or '?' }} · {{ '%.1f'|format(cur.size / 1e6) }} MB{% endif %}</div>
           {% if cur.path %}<div class="name muted">{{ cur.path }}</div>{% endif %}
+          {% set c = cur %}{% if cur.path %}{% if not c.unreadable and (c.width or 0) >= box_min and (c.height or 0) >= box_min %} <button data-crop="{{ c.path }}" data-w="{{ c.width }}" data-h="{{ c.height }}">crop…</button>{% endif %}{% endif %}
         </div>
         {% for c in r.candidates %}
           <div class="tile">
@@ -76,7 +83,7 @@
               <div>{{ c.width or '?' }}×{{ c.height or '?' }} · {{ '%.1f'|format(c.size / 1e6) }} MB</div>
               <div class="name muted">{{ c.path }}</div>
               {% if c.flag %}<div class="warn">{{ c.flag }}</div>{% endif %}
-              {% if c.unreadable %}<div class="bad">cannot be read</div>{% else %}<button data-choice='{{ {"kind": "local", "path": c.path}|tojson|forceescape }}'>use this</button>{% endif %}
+              {% if c.unreadable %}<div class="bad">cannot be read</div>{% else %}<button data-choice='{{ {"kind": "local", "path": c.path}|tojson|forceescape }}'>use this</button>{% endif %}{% if not c.unreadable and (c.width or 0) >= box_min and (c.height or 0) >= box_min %} <button data-crop="{{ c.path }}" data-w="{{ c.width }}" data-h="{{ c.height }}">crop…</button>{% endif %}
             {% elif c.kind == 'crop' %}
               <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ c.path|urlencode }}?size=360&crop={{ c.side }}" alt=""></div>
               <div>front panel, {{ c.side }} · {{ c.width }}×{{ c.height }}</div>
@@ -90,6 +97,16 @@
             {% endif %}
           </div>
         {% endfor %}
+      </div>
+      <div class="cropper" hidden>
+        <div class="stage"><img alt=""><div class="sq"></div></div>
+        <div class="side">
+          <canvas width="360" height="360"></canvas>
+          <div class="muted" data-crop-info></div>
+          <label>size <input type="range" data-crop-size min="1" max="100" value="100"></label>
+          <div class="muted">drag the square to move it, or draw a new one; the image itself is not changed</div>
+          <div><button data-crop-use>use this square</button> <button data-crop-cancel>cancel</button></div>
+        </div>
       </div>
       <div class="actions">
         <input type="url" placeholder="an image URL" data-url>
@@ -133,6 +150,79 @@
       if (!url.value.trim()) { say("paste an image URL first", "bad"); return; }
       apply(card, { kind: "url", url: url.value.trim() });
     });
+  });
+  const BOX_MIN = {{ box_min }};
+  // a square drawn on the image: kept in the shown image's pixels, sent in the full image's
+  function cropper(card) {
+    const el = card.querySelector(".cropper"), img = el.querySelector("img"), sq = el.querySelector(".sq");
+    const cv = el.querySelector("canvas"), info = el.querySelector("[data-crop-info]"), range = el.querySelector("[data-crop-size]");
+    let path = "", W = 0, H = 0, s = { x: 0, y: 0, n: 0 }, drag = null;
+    const shown = () => [img.clientWidth, img.clientHeight];
+    const full = () => Math.max(W, H) / Math.max(img.clientWidth, img.clientHeight);  // full px per shown px
+    const minN = () => Math.ceil(BOX_MIN / full());
+    function clamp() {
+      const [w, h] = shown();
+      s.n = Math.max(minN(), Math.min(s.n, w, h));
+      s.x = Math.max(0, Math.min(s.x, w - s.n)); s.y = Math.max(0, Math.min(s.y, h - s.n));
+    }
+    function box() {
+      const f = full(), [w, h] = shown();
+      const fw = Math.floor(w * f), fh = Math.floor(h * f);
+      const n = Math.min(Math.round(s.n * f), fw, fh);
+      const x0 = Math.min(Math.round(s.x * f), fw - n), y0 = Math.min(Math.round(s.y * f), fh - n);
+      return [x0, y0, x0 + n, y0 + n];
+    }
+    function draw() {
+      clamp();
+      Object.assign(sq.style, { left: s.x + "px", top: s.y + "px", width: s.n + "px", height: s.n + "px" });
+      const k = img.naturalWidth / img.clientWidth, ctx = cv.getContext("2d");
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, s.x * k, s.y * k, s.n * k, s.n * k, 0, 0, cv.width, cv.height);
+      const b = box();
+      info.textContent = `${b[2] - b[0]}×${b[3] - b[1]} px from ${path}`;
+      const [w, h] = shown(), lo = minN(), hi = Math.min(w, h);
+      range.value = hi > lo ? Math.round(100 * (s.n - lo) / (hi - lo)) : 100;
+    }
+    function open(p, w, h) {
+      path = p; W = w; H = h; el.hidden = false;
+      img.onload = () => {
+        const [sw, sh] = shown();
+        s.n = Math.min(sw, sh); s.x = sw - s.n; s.y = 0;  // a sleeve's front is on the right
+        draw(); el.scrollIntoView({ block: "nearest" });
+      };
+      img.src = `/api/v1/covers/${card.dataset.id}/image/${encodeURIComponent(p).replace(/%2F/g, "/")}?size=1000`;
+    }
+    const at = (e) => { const r = img.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    el.querySelector(".stage").addEventListener("pointerdown", (e) => {
+      const [x, y] = at(e);
+      drag = e.target === sq ? { move: true, dx: x - s.x, dy: y - s.y } : { move: false, x, y };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    });
+    el.querySelector(".stage").addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const [x, y] = at(e);
+      if (drag.move) { s.x = x - drag.dx; s.y = y - drag.dy; }
+      else {
+        const n = Math.max(Math.abs(x - drag.x), Math.abs(y - drag.y));
+        s = { n, x: x < drag.x ? drag.x - n : drag.x, y: y < drag.y ? drag.y - n : drag.y };
+      }
+      draw();
+    });
+    el.querySelector(".stage").addEventListener("pointerup", () => { drag = null; });
+    range.addEventListener("input", () => {
+      const [w, h] = shown(), lo = minN(), hi = Math.min(w, h), cx = s.x + s.n / 2, cy = s.y + s.n / 2;
+      s.n = lo + (hi - lo) * range.value / 100; s.x = cx - s.n / 2; s.y = cy - s.n / 2; draw();
+    });
+    el.querySelector("[data-crop-use]").addEventListener("click", () => apply(card, { kind: "crop", path, box: box() }));
+    el.querySelector("[data-crop-cancel]").addEventListener("click", () => { el.hidden = true; img.removeAttribute("src"); });
+    return open;
+  }
+  document.querySelectorAll(".card").forEach((card) => {
+    let open = null;
+    card.querySelectorAll("button[data-crop]").forEach((b) => b.addEventListener("click", () => {
+      open = open || cropper(card);
+      open(b.dataset.crop, +b.dataset.w, +b.dataset.h);
+    }));
   });
   document.getElementById("scan").addEventListener("click", async () => {
     try { const j = await post("/api/v1/covers/scan", { caa: document.getElementById("caa").checked }); say(`scan queued: task ${j.task}`, "ok"); }
