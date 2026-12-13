@@ -6,7 +6,10 @@ Task kinds:
                 the candidates a person may choose from:
                   - the album folder's own images, from every subfolder,
                     `artwork/` first (a narrow strip is flagged: a disc's
-                    edge, a spine, an obi);
+                    edge, a spine, an obi). Not an image set aside as not
+                    this album's front: "<name> (<why>, was the cover)" for
+                    any why but "replaced" (wrong, cleared, a rip's proof);
+                    a replaced cover stays a choice, to go back to;
                   - a sleeve's front panel cropped from an image about 2:1:
                     the left square past the spine, or the right square;
                   - the Cover Art Archive's front of the release, then of the
@@ -63,6 +66,8 @@ QUALITY = 92
 FETCH_LIMIT = 50_000_000
 LOCAL_SHOWN = 60  # images of one folder kept as candidates
 CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
+# an earlier cover kept in artwork/, and why it went (keep_old, and the scripts before it)
+SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
 CHOICES = ("local", "crop", "caa-release", "caa-group", "url", "clear", "keep")
 PROBLEMS = {
     "no-cover": "no cover",
@@ -151,16 +156,23 @@ def crop_box(width: int, height: int, side: str = "left") -> tuple[int, int, int
     return s, 0, min(width, s + height), height
 
 
+def set_aside(rel: str) -> bool:
+    """An old cover set aside as not the front (wrong, cleared, a rip's
+    proof): never offered again. A replaced one is."""
+    m = SET_ASIDE.search(os.path.splitext(os.path.basename(rel))[0])
+    return bool(m) and m.group(1).strip().casefold() != "replaced"
+
+
 def local_images(folder: str) -> list[str]:
-    """Image files under the folder (paths relative to it): `artwork/`
-    first, then the rest in name order."""
+    """Image files under the folder (paths relative to it), set_aside()
+    ones left out: `artwork/` first, then the rest in name order."""
     out = []
     if not folder or not os.path.isdir(folder):
         return out
     for dp, dns, fns in os.walk(folder):
         dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith((".", "@")))
         for f in fns:
-            if ext_of(f) in IMAGE_EXTS and not f.startswith("."):
+            if ext_of(f) in IMAGE_EXTS and not f.startswith(".") and not set_aside(f):
                 out.append(os.path.relpath(os.path.join(dp, f), folder))
     return sorted(out, key=lambda r: (r.split(os.sep)[0].casefold() != "artwork" or os.sep not in r, r.casefold()))
 
@@ -436,6 +448,8 @@ def normalise_choice(row, choice: dict) -> dict:
     if kind in ("local", "crop"):
         rel = str(choice.get("path") or "")
         inside(row["path"], rel)
+        if set_aside(rel):
+            raise Refused("set-aside", "that image was set aside as not this album's front", 409)
         if kind == "local" and rel == cur.get("path"):
             raise Refused("is-the-cover", "that image is the cover already")
         out["path"] = rel
