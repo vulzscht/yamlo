@@ -417,6 +417,15 @@ def test_apply_api_versions_tokens_and_choices(library):
     assert listed["total"] == 1 and listed["covers"][0]["state"] == "kept"
     odd = client.get("/api/v1/covers", params={"state": "odd"}).json()
     assert 5 not in [c["album_id"] for c in odd["covers"]] and 2 in [c["album_id"] for c in odd["covers"]]
+
+    # finding an album: by id, or by words in its artist, title or folder, any case, every state
+    def found(q, **kw):
+        return [c["album_id"] for c in client.get("/api/v1/covers", params={"q": q, **kw}).json()["covers"]]
+
+    assert found("6") == [6] and found("two") == [2] and sorted(found("one")) == [1, 4] and found("one again") == [4]
+    assert found("one", state="kept") == [] and found("nothing like it") == []
+    page = client.get("/covers", params={"q": "five"}).text
+    assert 'data-id="5"' in page and 'data-id="2"' not in page and "1 found" in page
     # the scan route: one at a time
     assert client.post("/api/v1/covers/scan", json={"caa": False}).status_code == 200
     assert client.post("/api/v1/covers/scan", json={}).json()["rule"] == "task-open"

@@ -28,6 +28,7 @@
     .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     button { font: inherit; font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     button.danger { border-color: var(--bad); color: var(--bad); }
+    input[type=search] { font: inherit; font-size: 14px; width: 320px; padding: 2px 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
     input[type=url] { font: inherit; font-size: 13px; width: 340px; padding: 1px 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
     #msg { min-height: 1.5em; }
     .cropper { margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
@@ -43,12 +44,19 @@
 <main>
   <h1>Covers</h1>
   <p class="muted"><a href="/">yamlo</a> · odd covers first. Replace one from the album's own images (<code>artwork/</code> first), a sleeve's front panel, the Cover Art Archive (by the release, then its release group) or a URL; or clear it, or keep it. The old cover is kept in <code>artwork/</code>; the new one is embedded into every file through the guarded write. Never a search by artist and title.</p>
+  <form method="get" class="actions">
+    <input type="search" name="q" value="{{ q }}" placeholder="artist, album, folder or album id" autofocus>
+    <button type="submit">find</button>
+    {% if q %}<a href="?state={{ state or '' }}">clear the search</a> <span class="muted">{{ d.total }} found{% if state %} among {{ state }}{% endif %}</span>{% endif %}
+  </form>
+  {% set qs = ('&q=' ~ (q|urlencode)) if q else '' %}
   <nav>
-    {% for s in states %}{% if s == state %}<b>{{ s }} ({{ d.counts.get(s, 0) }})</b>{% else %}<a href="?state={{ s }}">{{ s }} ({{ d.counts.get(s, 0) }})</a>{% endif %}{% endfor %}
-    {% if state %}<a href="?state=">all</a>{% else %}<b>all</b>{% endif %}
+    {% for s in states %}{% if s == state %}<b>{{ s }} ({{ d.counts.get(s, 0) }})</b>{% else %}<a href="?state={{ s }}{{ qs }}">{{ s }} ({{ d.counts.get(s, 0) }})</a>{% endif %}{% endfor %}
+    {% if state %}<a href="?state={{ qs }}">all</a>{% else %}<b>all</b>{% endif %}
   </nav>
+  <p class="muted" style="font-size: 12px; margin: 4px 0">Order: odd ones first, the most problems first, then by album id.</p>
   <nav class="muted">odd, by problem:
-    {% for code, text in problem_names.items() %}{% if code == problem %}<b>{{ code }} ({{ d.problems.get(code, 0) }})</b>{% else %}<a href="?state=odd&problem={{ code }}" title="{{ text }}">{{ code }} ({{ d.problems.get(code, 0) }})</a>{% endif %}{% endfor %}
+    {% for code, text in problem_names.items() %}{% if code == problem %}<b>{{ code }} ({{ d.problems.get(code, 0) }})</b>{% else %}<a href="?state=odd&problem={{ code }}{{ qs }}" title="{{ text }}">{{ code }} ({{ d.problems.get(code, 0) }})</a>{% endif %}{% endfor %}
   </nav>
   <div class="actions">
     <a href="/covers/bulk">bulk fix: the rip's own fronts</a>
@@ -116,11 +124,11 @@
       </div>
     </div>
   {% else %}
-    <p class="muted">Nothing here{% if not d.counts %}: scan the library first{% endif %}.</p>
+    <p class="muted">Nothing here{% if q %} for “{{ q }}”{% endif %}{% if not d.counts %}: scan the library first{% endif %}.</p>
   {% endfor %}
 
   {% if pages > 1 %}
-    <nav>{% for p in range(1, pages + 1) %}{% if p == page %}<b>{{ p }}</b>{% else %}<a href="?state={{ state or '' }}&problem={{ problem or '' }}&page={{ p }}">{{ p }}</a>{% endif %}{% endfor %}</nav>
+    <nav>{% for p in range(1, pages + 1) %}{% if p == page %}<b>{{ p }}</b>{% else %}<a href="?state={{ state or '' }}&problem={{ problem or '' }}{{ qs }}&page={{ p }}">{{ p }}</a>{% endif %}{% endfor %}</nav>
   {% endif %}
   <p class="muted">{{ who }}</p>
 </main>

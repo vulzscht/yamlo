@@ -91,7 +91,7 @@ def view(r, full: bool = False) -> dict:
     return d
 
 
-def where(state: str | None, problem: str | None) -> tuple[str, list]:
+def where(state: str | None, problem: str | None, q: str = "") -> tuple[str, list]:
     w, p = [], []
     if state:
         sts = [s.strip() for s in state.split(",") if s.strip()]
@@ -105,10 +105,22 @@ def where(state: str | None, problem: str | None) -> tuple[str, list]:
             raise Refused("bad-filter", f"problem is one of {', '.join(covers.PROBLEMS)}", 422)
         w.append("EXISTS (SELECT 1 FROM json_each(covers.problems) j WHERE json_extract(j.value, '$.code') = ?)")
         p.append(problem)
+    q = (q or "").strip()
+    if q:
+        # the album id, or words found (any case, any script) in the artist, the title or the folder
+        words = q.casefold().split()
+        if q.isdigit():
+            w.append("album_id = ?")
+            p.append(int(q))
+        else:
+            for word in words:
+                w.append("instr(cf(coalesce(json_extract(candidates, '$[0].albumartist'), '') || ' ' ||"
+                         " coalesce(json_extract(candidates, '$[0].album'), '') || ' ' || path), ?) > 0")  # fmt: skip
+                p.append(word)
     return (" WHERE " + " AND ".join(w)) if w else "", p
 
 
-# odd ones first, the most problems first
+# odd ones first, the most problems first, then by album id
 ORDER = " ORDER BY state != 'odd', state = 'gone', json_array_length(problems) DESC, album_id"
 
 
@@ -180,8 +192,9 @@ def register(app: FastAPI, settings, status, who) -> None:
             raise Refused("no-such-album", f"no cover row for album {aid}: scan first", 404)
         return r
 
-    def listing(c, state, problem, limit, offset) -> dict:
-        w, p = where(state, problem)
+    def listing(c, state, problem, limit, offset, q: str = "") -> dict:
+        c.create_function("cf", 1, lambda s: (s or "").casefold(), deterministic=True)
+        w, p = where(state, problem, q)
         limit = min(max(limit, 1), 1000)
         rows = c.execute(f"SELECT * FROM covers{w}{ORDER} LIMIT ? OFFSET ?", (*p, limit, max(offset, 0))).fetchall()
         total = c.execute(f"SELECT COUNT(*) FROM covers{w}", p).fetchone()[0]
@@ -193,13 +206,17 @@ def register(app: FastAPI, settings, status, who) -> None:
                 "covers": [view(r, full=True) for r in rows]}  # fmt: skip
 
     @app.get("/covers", response_class=HTMLResponse, include_in_schema=False)
-    def covers_page(request: Request, state: str | None = "odd", problem: str | None = None, page: int = 1):
+    def covers_page(request: Request, state: str | None = None, problem: str | None = None, page: int = 1,
+                    q: str = ""):  # fmt: skip
+        q = q.strip()
+        if state is None:
+            state = "" if q else "odd"  # a search looks through every state
         state = state if state in STATES else None
         problem = problem if problem in covers.PROBLEMS else None
         page = max(page, 1)
         c = conn()
         try:
-            data = listing(c, state, problem, PAGE, (page - 1) * PAGE)
+            data = listing(c, state, problem, PAGE, (page - 1) * PAGE, q)
             scan = c.execute(
                 f"SELECT id, state, updated FROM tasks WHERE kind = '{covers.SCAN}' ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -209,17 +226,19 @@ def register(app: FastAPI, settings, status, who) -> None:
         finally:
             c.close()
         pages = max(1, -(-data["total"] // PAGE))
-        ctx = {"d": data, "state": state, "problem": problem, "page": min(page, pages), "pages": pages,
+        ctx = {"d": data, "state": state, "problem": problem, "q": q, "page": min(page, pages), "pages": pages,
                "states": STATES, "problem_names": covers.PROBLEMS, "who": who(request), "busy": busy,
                "box_min": covers.BOX_MIN, "scan": dict(scan) if scan else None}  # fmt: skip
         return TEMPLATES.TemplateResponse(request, "covers.html", ctx)
 
     @app.get("/api/v1/covers")
-    def api_covers(problem: str | None = None, state: str | None = None, limit: int = 100, offset: int = 0) -> dict:
-        """Albums' covers, odd ones first; counts by state and by problem."""
+    def api_covers(problem: str | None = None, state: str | None = None, limit: int = 100, offset: int = 0,
+                   q: str = "") -> dict:  # fmt: skip
+        """Albums' covers, odd ones first; counts by state and by problem. q: an
+        album id, or words that are all in the artist, title or folder."""
         c = conn()
         try:
-            return listing(c, state, problem, limit, offset)
+            return listing(c, state, problem, limit, offset, q)
         finally:
             c.close()
 
