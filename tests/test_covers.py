@@ -18,6 +18,7 @@ from PIL import Image
 from test_pipeline import settings_for
 
 from yamlo import audio, covers, db, fixtures, net, tasks, tokens
+from yamlo.review import Refused
 from yamlo.web import create_app
 from yamlo.worker import Worker
 
@@ -305,6 +306,18 @@ def test_clear_takes_the_cover_away_and_keeps_it(album):
     assert r["state"] == "applied" and set(r["problems"]) == {"no-cover"}  # asked for: not odd
     d = json.loads(r["decision"])
     assert d["result"]["cover"] is None and d["result"]["beets_artpath"].startswith("not updated")
+    # a cleared or wrong cover is never a choice again; a replaced one is
+    (folder / "artwork" / "cover (wrong, was the cover) 2.jpg").write_bytes(cropped)
+    (folder / "artwork" / "cover (replaced, was the cover).jpg").write_bytes(cropped)
+    shown = [r for r in covers.local_images(str(folder)) if "was the cover" in r]
+    assert shown == ["artwork/cover (replaced, was the cover).jpg"]
+    assert covers.set_aside("artwork/cover (rip proof, was the cover).PNG") and not covers.set_aside("cover.jpg")
+    with pytest.raises(Refused) as e:
+        covers.normalise_choice(
+            w.conn.execute("SELECT * FROM covers WHERE album_id = 7").fetchone(),
+            {"kind": "local", "path": "artwork/cover (cleared, was the cover).jpg"},
+        )
+    assert e.value.rule == "set-aside"
 
 
 # --- the API and the image route -----------------------------------------------------------------------
