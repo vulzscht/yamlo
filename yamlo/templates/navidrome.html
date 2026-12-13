@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -34,6 +35,10 @@
 <main>
   <h1>Navidrome</h1>
   <p class="muted"><a href="/">yamlo</a> · read through Navidrome's APIs with an app user; yamlo never writes Navidrome's database. A missing file is one the last scan did not find: the move logs say where it went, and whether that copy is there. Remove missing files in Navidrome once their new copies are there.</p>
+  {{ how([
+  "<b>scan now</b> after imports, moves or covers (yamlo asks for one itself after its own writes). <b>full scan</b> re-reads every file's tags and takes long.",
+  "<b>Missing files</b>: each says where its file went and whether the new copy is there. When it is, remove the missing files in Navidrome itself.",
+  "<b>Stars and plays</b>: on files a planned delete would change. Look before you run that delete."]) }}
   <div id="msg" class="muted"></div>
 
   {% if not configured %}

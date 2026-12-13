@@ -43,6 +43,7 @@ A task that fails between steps resumes at its step: `aside` and `back` are
 idempotent, and the hidden folder is named in the step results.
 """
 
+import itertools
 import json
 import os
 import re
@@ -106,14 +107,49 @@ def _norm(s: str) -> str:
     return re.sub(r"\W+", "", (s or "").casefold())
 
 
+def _differs(a: dict, b: dict) -> int:
+    out = int(_norm(a.get("title")) != _norm(b["title"]))
+    if a.get("length") and b["seconds"] is not None:
+        out += abs(a["length"] - b["seconds"]) > TOLERANCE
+    return out
+
+
+def pairs(items: list[dict], theirs: list[dict]) -> list[tuple[dict | None, dict | None]]:
+    """The album's items beside the release's tracks: in order, or by their
+    track numbers (across the release, as beets numbers them, or within each
+    medium), whichever puts the fewest titles and lengths apart. By number,
+    an album that is a part of its release (a box's one disc, a deluxe
+    edition's bonus tracks) sits beside its own tracks: every release track
+    is listed, an item no number places comes last."""
+    by_order = list(itertools.zip_longest(items, theirs))
+
+    def by(key_of_item, key_of_track) -> list:
+        at = {key_of_track(n, b): n for n, b in enumerate(theirs)}
+        placed: dict[int, dict] = {}
+        rest = []
+        for a in items:
+            n = at.get(key_of_item(a))
+            if n is None or n in placed:
+                rest.append(a)
+            else:
+                placed[n] = a
+        return [(placed.get(n), b) for n, b in enumerate(theirs)] + [(a, None) for a in rest]
+
+    overall = by(lambda a: a.get("track"), lambda n, b: n + 1)
+    per_medium = by(lambda a: (a.get("disc") or 1, a.get("track")), lambda n, b: (b["disc"], b["track"]))
+
+    def cost(rows) -> int:
+        return sum(_differs(a, b) for a, b in rows if a and b) + sum(1 for a, b in rows if a and not b)
+
+    return min((by_order, overall, per_medium), key=cost)  # the first of equals: in order
+
+
 def diff(album: dict, rel: dict) -> dict:
     """The album's items (by disc and track) beside the release's tracks (by
-    medium and position), pair by pair, in order."""
+    medium and position), pair by pair (`pairs`)."""
     items, theirs = album["items"], release_tracks(rel)
     rows = []
-    for i in range(max(len(items), len(theirs))):
-        a = items[i] if i < len(items) else None
-        b = theirs[i] if i < len(theirs) else None
+    for i, (a, b) in enumerate(pairs(items, theirs)):
         row: dict = {"n": i + 1, "item": None, "release": b}
         if a:
             secs = round(a["length"], 1) if a.get("length") else None
@@ -136,8 +172,8 @@ def diff(album: dict, rel: dict) -> dict:
         "discs": {"album": len({i.get("disc") or 1 for i in items}), "release": len(media)},
         "titles_differ": sum(bool(r.get("title_differs")) for r in rows),
         "lengths_differ": sum(bool(r.get("length_differs")) for r in rows),
-        "missing": max(0, len(theirs) - len(items)),
-        "extra": max(0, len(items) - len(theirs)),
+        "missing": sum(1 for r in rows if r["release"] and not r["item"]),
+        "extra": sum(1 for r in rows if r["item"] and not r["release"]),
         "tracks": rows,
     }  # fmt: skip
     out["same_release"] = album.get("mb_albumid") == rel.get("id")

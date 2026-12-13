@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -28,6 +29,10 @@
 <main>
   <h1>Agent tokens</h1>
   <p class="muted"><a href="/">yamlo</a> · for programs that use the API (<a href="/api/v1/docs">API</a>). A token is shown once, when made; only its hash is kept. <b>read</b> only reads; <b>write</b> also picks, identifies, imports, undoes. No token can delete or manage tokens.</p>
+  {{ how([
+  "Name the token, choose <b>read</b> or <b>write</b>, press <b>make a token</b>.",
+  "Copy it now: it is shown once.",
+  "Give it to the program. <b>revoke</b> it when it is no longer needed. No token can run a delete."]) }}
   <form id="make">
     <input name="name" placeholder="name, e.g. claude-agent" required maxlength="60" pattern="[A-Za-z0-9._-]+">
     <select name="scope"><option value="read">read</option><option value="write">write</option></select>

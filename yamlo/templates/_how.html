@@ -1,0 +1,24 @@
+{#- The "how this page works" box every page starts with: the workflow, step by
+    step, in the buttons' own words. Open until a person closes it (kept per
+    page in the browser). -#}
+{% macro how(steps, note="", title="How this page works") %}
+<style>
+  .how { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; margin: 10px 0 14px; font-size: 14px; }
+  .how summary { cursor: pointer; font-weight: 600; }
+  .how ol { margin: 6px 0 4px; padding-left: 22px; }
+  .how li { margin: 3px 0; }
+  .how .note { color: var(--muted); margin: 4px 0 2px; }
+</style>
+<details class="how" open>
+  <summary>{{ title }}</summary>
+  <ol>{% for s in steps %}<li>{{ s|safe }}</li>{% endfor %}</ol>
+  {% if note %}<div class="note">{{ note|safe }}</div>{% endif %}
+</details>
+<script>
+  (() => {
+    const d = document.currentScript.previousElementSibling, key = "yamlo-how:" + location.pathname;
+    if (localStorage.getItem(key) === "closed") d.open = false;
+    d.addEventListener("toggle", () => localStorage.setItem(key, d.open ? "open" : "closed"));
+  })();
+</script>
+{% endmacro %}

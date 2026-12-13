@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -36,6 +37,13 @@
 <main>
   <h1>Library</h1>
   <p class="muted"><a href="/">yamlo</a> · beets' library, read-only: search by album artist, album, track artist or folder. An album can be re-matched to another MusicBrainz release: the diff first, then a task that keeps its extras and checks every file's audio after. <a href="/split-albums">Split albums</a></p>
+  {{ how([
+  "Search for an album, or leave the search empty to see the re-match candidates.",
+  "<b>check every album</b> compares each matched album with its MusicBrainz release, in the background (hours; the list grows as it goes).",
+  "<b>Suspect matches</b> may be on the wrong release. <b>Part of a bigger release</b> (a box's one disc, a deluxe edition's bonus tracks) and albums that match are fine as they are.",
+  "Click an album. Find the right release (its release group on MusicBrainz lists the others), paste its id or link, press <b>show the diff</b>.",
+  "If the diff looks right (titles and lengths line up), press <b>re-match</b>. It stays grey until the diff is shown.",
+  "<b>No release: imported as-is</b> albums take the same steps."]) }}
   <form id="search"><input class="wide" name="query" value="{{ query }}" placeholder="artist, album or part of a path" autofocus> <button>search</button></form>
   <div id="msg" class="muted"></div>
   <div class="wrap"><table id="albums"></table></div>
@@ -74,7 +82,7 @@
         `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th><th class="n">length</th><th>format</th><th>file</th></tr>` +
         a.items.map((i) => `<tr><td>${esc(i.disc)}</td><td>${esc(i.track)}</td><td>${esc(i.title)}</td><td>${esc(i.artist)}</td><td>${esc(i.albumartist)}</td>` +
           `<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
-        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" placeholder="MusicBrainz release id or link"> <button name="diff">show the diff</button> <button name="go" disabled>re-match</button></form><div id="diff"></div>`;
+        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" placeholder="MusicBrainz release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span></form><div id="diff"></div>`;
       const f = document.getElementById("rematch");
       f.diff.addEventListener("click", async (ev) => {
         ev.preventDefault();
@@ -89,6 +97,7 @@
               `<td class="n">${r.item ? secs(r.item.seconds) : ""}</td><td class="${r.title_differs ? "differs" : ""}">${r.release ? esc(`${r.release.disc}-${r.release.track} ${r.release.title}`) : "<span class='bad'>none</span>"}</td>` +
               `<td class="n">${r.release ? secs(r.release.seconds) : ""}</td><td class="n ${r.length_differs ? "differs" : ""}">${r.delta ?? ""}</td></tr>`).join("") + "</table></div>";
           f.go.disabled = false;
+          document.getElementById("go-hint").textContent = d.same_release ? "the album is on this release already" : "";
         } catch (e) { say(String(e.message || e), true); }
       });
       f.go.addEventListener("click", async (ev) => {
@@ -119,6 +128,9 @@
         ` A suspect's track count, disc count, titles or lengths differ from its release: click one, compare, and re-match it to the right release.</p>` +
         `<h2>Suspect matches (${j.suspects.length})</h2><div class="wrap"><table><tr><th>#</th><th>album artist</th><th>album</th><th class="n">tracks here / release</th><th class="n">discs</th><th class="n">titles off</th><th class="n">lengths off</th><th>folder</th></tr>` +
         j.suspects.map((s) => row(s, `<td class="n">${off(s.count.album, s.count.release)}</td><td class="n">${off(s.discs.album, s.discs.release)}</td><td class="n">${s.titles_differ || ""}</td><td class="n">${s.lengths_differ || ""}</td>`)).join("") + "</table></div>" +
+        `<details><summary><b>Part of a bigger release (${(j.parts || []).length})</b> <span class="muted">· every track here is on the release as it is; the release has more (a box's one disc, a deluxe edition's bonus tracks). Fine as they are.</span></summary>` +
+        `<div class="wrap"><table><tr><th>#</th><th>album artist</th><th>album</th><th class="n">tracks here / release</th><th>folder</th></tr>` +
+        (j.parts || []).map((s) => row(s, `<td class="n">${s.count.album} / ${s.count.release}</td>`)).join("") + "</table></div></details>" +
         `<h2>No release: imported as-is (${j.as_is.length})</h2><div class="wrap"><table><tr><th>#</th><th>album artist</th><th>album</th><th class="n">tracks</th><th>folder</th></tr>` +
         j.as_is.map((a) => row(a, `<td class="n">${a.tracks}</td>`)).join("") + "</table></div>";
       box.querySelectorAll("tr.pick").forEach((tr) => tr.addEventListener("click", () => { show(tr.dataset.id); window.scrollTo(0, 0); }));
