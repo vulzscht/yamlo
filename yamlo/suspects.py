@@ -6,7 +6,10 @@ the candidates for a re-match.
             release, as the re-match's dry run shows them (`rematch.diff`,
             MusicBrainz through the shared cache). A suspect: a track count,
             a disc count, a title or a length (over rematch.TOLERANCE
-            seconds) that differs.
+            seconds) that differs. Not one: an album that is a part of its
+            release (every track here on it, as it is, the release has
+            more: a box's one disc, a deluxe edition's bonus tracks); those
+            are listed apart.
 
 The check keeps its state in <work dir>/library-check/state.json, {album id:
 {mbid, counts}}, written every SAVE_EVERY albums and when the worker stops,
@@ -25,7 +28,7 @@ from .pipeline import work_dir
 
 KIND = "library-check"
 SAVE_EVERY = 25
-RULES = 2  # bumped when what counts as a difference changes: every album is checked again
+RULES = 3  # bumped when what counts as a difference changes: every album is checked again
 
 
 def state_path(settings) -> str:
@@ -57,11 +60,19 @@ def summary(d: dict) -> dict:
     return {"mbid": d["release"]["id"], "release": f"{d['release']['artist']} - {d['release']['title']}",
             "date": d["release"].get("date"), "country": d["release"].get("country"),
             "count": d["count"], "discs": d["discs"], "titles_differ": d["titles_differ"],
-            "lengths_differ": d["lengths_differ"], "checked": db.now(), "rules": RULES}  # fmt: skip
+            "lengths_differ": d["lengths_differ"], "extra": d["extra"], "missing": d["missing"],
+            "checked": db.now(), "rules": RULES}  # fmt: skip
+
+
+def part(s: dict) -> bool:
+    """Every track here is on the release, as it is, and the release has more:
+    a box's one disc, a deluxe edition's bonus tracks. Not a wrong match."""
+    return (not s.get("error") and s.get("missing", 0) > 0 and not s.get("extra") and s["titles_differ"] == 0
+            and s["lengths_differ"] == 0)  # fmt: skip
 
 
 def suspect(s: dict) -> bool:
-    if s.get("error"):
+    if s.get("error") or part(s):
         return False
     return (s["count"]["album"] != s["count"]["release"] or s["discs"]["album"] != s["discs"]["release"]
             or s["titles_differ"] > 0 or s["lengths_differ"] > 0)  # fmt: skip
@@ -118,7 +129,8 @@ def open_task(conn) -> dict | None:
 
 
 def report(settings, lib_path, conn=None) -> dict:
-    """The as-is albums, the suspects (most off first), and the check's progress."""
+    """The as-is albums, the suspects (most off first), the albums that are a
+    part of their release, and the check's progress."""
     base = str(settings.library_dir or "")
     state = load(settings)
     lc = library.connect_ro(lib_path)
@@ -128,10 +140,15 @@ def report(settings, lib_path, conn=None) -> dict:
     finally:
         lc.close()
     as_is = [r for r in rows.values() if not r.get("mb_albumid")]
-    sus = []
+    sus, parts = [], []
     for aid, s in state.items():
         r = rows.get(int(aid))
-        if r is None or r.get("mb_albumid") != s.get("mbid") or not suspect(s):
+        if r is None or r.get("mb_albumid") != s.get("mbid"):
+            continue
+        if part(s):
+            parts.append({**{k: r.get(k) for k in ("id", "albumartist", "album", "year", "tracks", "folder")}, **s})
+            continue
+        if not suspect(s):
             continue
         off = abs(s["count"]["album"] - s["count"]["release"])
         sus.append({**{k: r.get(k) for k in ("id", "albumartist", "album", "year", "tracks", "folder")}, **s,
@@ -141,6 +158,7 @@ def report(settings, lib_path, conn=None) -> dict:
                   if int(aid) in rows and rows[int(aid)].get("mb_albumid") == s.get("mbid"))  # fmt: skip
     return {"as_is": sorted(as_is, key=lambda r: (r.get("albumartist") or "", r.get("album") or "")),
             "suspects": sus,
+            "parts": sorted(parts, key=lambda s: (s.get("albumartist") or "", s.get("album") or "")),
             "progress": {"checked": current, "matched": total,
                          "errors": sum(1 for s in state.values() if s.get("error")),
                          "task": open_task(conn) if conn is not None else None}}  # fmt: skip

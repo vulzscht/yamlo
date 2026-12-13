@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -25,6 +26,16 @@
 <main>
   <h1>yamlo</h1>
   <div class="muted">yet another music library organizer · {{ s.version }}</div>
+  {{ how([
+  "<a href='/queue'>Queue</a>: new artist folders are scanned in and run one artist at a time (identify, tag, import). An artist that stops waits there with the reason.",
+  "<a href='/review'>Review</a>: the albums the tagger did not take. Pick a release for each (or none, or by hand), then import the picked ones.",
+  "<a href='/library'>Library</a>: check every album against its release; re-match the suspects and the albums imported as-is.",
+  "<a href='/split-albums'>Split albums</a>: give each album a folder of its own and one album artist.",
+  "<a href='/doubles'>Doubles</a>: where one release is in the library twice, keep one copy (or both, if they differ).",
+  "<a href='/covers'>Covers</a>: fix the odd covers.",
+  "<a href='/deletes'>Deletes</a>: everything the pages above plan to delete or quarantine waits here, with its list, until you run it.",
+  "<a href='/navidrome'>Navidrome</a>: scan after changes; see where missing files went."],
+  note="Nothing is deleted except from Deletes, by a person.", title="How yamlo works") }}
   <dl>
     <dt>Albums</dt>
     {% if s.library.ok %}

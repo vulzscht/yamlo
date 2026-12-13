@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -35,6 +36,11 @@
 <main>
   <h1>Queue</h1>
   <div class="muted"><a href="/">yamlo</a> · {{ q.total }} artists{% for k, v in q.counts.items() %} · {{ k }} {{ v }}{% endfor %}</div>
+  {{ how([
+  "<b>scan the root for new folders</b> adds the artists that came in.",
+  "With the loop <b>on</b>, the worker runs the queued artists one at a time. <b>plan</b> shows what a run would do, without doing it; <b>run</b> runs one artist now.",
+  "A stopped artist says why. Fix the cause, then <b>resume at</b> its step, or <b>run again from the start</b>. A decode stop lists the files: <b>accept these files</b> goes on with them.",
+  "Albums the tagger did not take go to <a href='/review'>Review</a>."]) }}
 
   <div class="bar">
     {% if q.space.ok %}

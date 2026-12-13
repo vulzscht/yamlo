@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -188,6 +189,12 @@
   <h1>Review{% if artist is not none %}: {{ artist or "(no artist folder)" }}{% endif %}</h1>
   <div class="muted"><a href="/">yamlo</a> · <a href="/review">all artists</a> · {{ totals.total }} cards
     {%- for g, n in totals.groups.items() %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endfor %}</div>
+  {{ how([
+  "Choose an artist (or search). Cards <b>to do</b> need a choice; <b>auto-picked</b> ones are worth a look.",
+  "For each card, compare the candidates and <b>pick</b> one. Or paste a MusicBrainz or Discogs release link and <b>use link</b>, or <b>none of these</b>, or <b>by hand…</b> to type the details.",
+  "<b>identify again</b> searches once more (after a fix to the folder, say).",
+  "<b>import the picked ones</b> imports every picked card of the artist, as one task.",
+  "An imported card can be taken back (<b>undo the import</b>) or done again (<b>import again</b>)."]) }}
 
   <form class="bar" method="get" action="/review">
     {% if artist is not none %}<input type="hidden" name="artist" value="{{ artist }}">{% endif %}

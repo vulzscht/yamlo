@@ -161,6 +161,51 @@ def test_the_diff_of_an_album_against_a_release(tmp_path):
     assert d["release"]["media"] == ["CD"]
 
 
+def test_an_album_that_is_a_part_of_its_release_pairs_by_track_number(tmp_path):
+    from yamlo import suspects
+
+    # the last two of a five-track digital release, numbered as on it: 4 and 5
+    items = [(1, f"/lib/A/Bonus/0{n} {t}.flac", t, "Fixture Artist", "Fixture Artist", n, 1, s)
+             for n, t, s in ((4, "Four (demo)", 3.0), (5, "Five (demo)", 6.0))]  # fmt: skip
+    lib = small_library(tmp_path / "library.db", [(1, "Bonus", "Fixture Artist", REL, 1999)], items)
+    conn = library.connect_ro(lib)
+    a = library.album(conn, 1)
+    conn.close()
+    five = {**RELEASE, "media": [{"position": 1, "format": "Digital Media", "tracks": [
+        *RELEASE["media"][0]["tracks"], track(4, "Four (demo)", 3.0), track(5, "Five (demo)", 6.0)]}]}  # fmt: skip
+    d = rematch.diff(a, five)
+    assert (d["titles_differ"], d["lengths_differ"], d["missing"], d["extra"]) == (0, 0, 3, 0)
+    assert [r["item"]["title"] if r["item"] else None for r in d["tracks"]] == [None, None, None, *(
+        "Four (demo)", "Five (demo)")]  # fmt: skip
+    s = suspects.summary(d)
+    assert suspects.part(s) and not suspects.suspect(s)
+    # within each medium: the second disc of a two-disc release, numbered 1 and 2 on disc 2
+    items = [(1, f"/lib/A/Bonus/2-0{n} {t}.flac", t, "Fixture Artist", "Fixture Artist", n, 2, s)
+             for n, t, s in ((1, "Four (demo)", 3.0), (2, "Five (demo)", 6.0))]  # fmt: skip
+    lib = small_library(tmp_path / "two.db", [(1, "Bonus", "Fixture Artist", REL, 1999)], items)
+    conn = library.connect_ro(lib)
+    a = library.album(conn, 1)
+    conn.close()
+    two = {**RELEASE, "media": [*RELEASE["media"], {"position": 2, "format": "CD", "tracks": [
+        track(1, "Four (demo)", 3.0), track(2, "Five (demo)", 6.0)]}]}  # fmt: skip
+    d = rematch.diff(a, two)
+    assert (d["titles_differ"], d["lengths_differ"], d["missing"], d["extra"]) == (0, 0, 3, 0)
+    # other tracks than the release's: still a suspect, whatever the pairing
+    others = [track(n, f"X{n}", 60) for n in (1, 2, 3)]
+    other = {**RELEASE, "media": [{"position": 1, "format": "CD", "tracks": others}]}
+    s = suspects.summary(rematch.diff(a, other))
+    assert suspects.suspect(s) and not suspects.part(s)
+
+
+def test_every_page_says_how_it_works(tmp_path):
+    lib = small_library(tmp_path / "library.db", [(1, "Album", "Fixture Artist", REL, 1999)], three_tracks())
+    client = TestClient(create_app(settings_for(tmp_path, beets_library=lib)))
+    for path in ("/", "/queue", "/review", "/library", "/split-albums", "/doubles", "/covers", "/covers/bulk",
+                 "/deletes", "/navidrome", "/settings/tokens"):  # fmt: skip
+        r = client.get(path, headers=ME)
+        assert r.status_code == 200 and 'class="how"' in r.text and "<ol><li>" in r.text, path
+
+
 def test_release_ids_and_links():
     assert rematch.release_id(REL.upper()) == REL
     assert rematch.release_id(f"https://musicbrainz.org/release/{REL}") == REL

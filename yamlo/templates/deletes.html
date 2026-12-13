@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -35,6 +36,11 @@
 <main>
   <h1>Deletes</h1>
   <p class="muted"><a href="/">yamlo</a> · every deletion is planned first, with its exact list; a person reads it and runs it. A file that changed since the plan stops the run with nothing deleted. Agents can plan, never run.</p>
+  {{ how([
+  "The other pages plan; each plan waits here with its exact list (files, GB).",
+  "Read the list. <b>delete this list</b> (or <b>move these folders</b>, for a quarantine) runs it; <b>cancel the plan</b> drops it.",
+  "A file that changed since the plan stops the run with nothing deleted: plan it again on its page.",
+  "<b>Done and cancelled</b> keeps who ran each and when."]) }}
   <div id="msg" class="muted"></div>
 
   <h2>Waiting for you ({{ pending|length }})</h2>

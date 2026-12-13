@@ -1,3 +1,4 @@
+{% from "_how.html" import how -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -37,6 +38,10 @@
 <main>
   <h1>Covers: bulk fix</h1>
   <p class="muted"><a href="/covers">covers</a> · albums with no cover or a non-square one whose folder holds a square image named as the front (front, cover, folder or f, at least {{ min_px }} px), and the image each would take. Untick any that look wrong, then apply the ticked ones: each is a cover apply like one from the Covers page (the old cover kept in artwork/, the image embedded, the audio hash checked). A row that changed since this page was opened is skipped.</p>
+  {{ how([
+  "Look down the list: each album and the image it would take.",
+  "Untick any that look wrong (<b>untick all</b>, then tick a few, works too).",
+  "<b>apply the ticked</b>. The progress bar follows the applies; any that stopped are listed with the reason."]) }}
   <div class="bar">
     <b>{{ plan|length }}</b> albums ·
     <button data-all="1">tick all</button><button data-all="0">untick all</button>
