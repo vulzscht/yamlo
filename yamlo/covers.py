@@ -12,6 +12,8 @@ Task kinds:
                     a replaced cover stays a choice, to go back to;
                   - a sleeve's front panel cropped from an image about 2:1:
                     the left square past the spine, or the right square;
+                    or any square a person draws on any of these images
+                    (a crop `box`, in the image's pixels);
                   - the Cover Art Archive's front of the release, then of the
                     release group (with `caa: true` the scan asks whether
                     they exist: one HEAD each, cached);
@@ -25,6 +27,11 @@ Task kinds:
                 guarded write (a hard-linked file stops the whole apply
                 before anything changes; the audio hash must not move).
                 Holds the work dir's lock.
+
+A crop reads its image and never changes it: the square is cut from the
+bytes read, and the new cover.jpg is written beside it. (When the image is
+the current cover itself, it is kept in `artwork/` as any replaced cover is,
+byte for byte.)
 
 A new image is a JPEG at quality 92, at most 3000 px a side; a JPEG that
 already fits is taken byte for byte.
@@ -57,8 +64,9 @@ from .text import COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
 log = logging.getLogger("yamlo.covers")
 
 SQUARE = (0.8, 1.25)  # width / height of a cover
-SLEEVE = (1.8, 2.3)  # an image this wide is offered cropped to its front panel
-STRIP = 2.3  # narrower than this either way: not a front
+SLEEVE = (1.8, 2.6)  # an image this wide is offered cropped to its front panel (a scan has margins)
+STRIP = 2.6  # narrower than this either way: not a front
+BOX_MIN = 300  # px a side, at least, of a square a person crops
 MAX_BYTES = 20_000_000  # a music server refuses to serve a bigger cover (Navidrome: 20 MB)
 SPINE = 0.06  # of a sleeve's height, skipped left of the front panel
 MAX_PX = 3000
@@ -437,6 +445,22 @@ def check_url(url: str) -> None:
         raise Refused("url-not-public", "the URL's host is not a public address", 422)
 
 
+def check_box(box) -> list[int]:
+    """A square a person drew: [x0, y0, x1, y1] in the image's pixels (as
+    shown, its EXIF orientation applied), about square, BOX_MIN a side at
+    least. Whether it fits the image is checked when the image is read."""
+    try:
+        x0, y0, x1, y1 = (int(v) for v in box)
+    except (TypeError, ValueError):
+        raise Refused("bad-box", "box is [x0, y0, x1, y1], whole pixels", 422) from None
+    w, h = x1 - x0, y1 - y0
+    if min(x0, y0) < 0 or min(w, h) < BOX_MIN:
+        raise Refused("bad-box", f"a square of at least {BOX_MIN} px a side, inside the image", 422)
+    if not SQUARE[0] <= w / h <= SQUARE[1]:
+        raise Refused("bad-box", "the box is far from square", 422)
+    return [x0, y0, x1, y1]
+
+
 def normalise_choice(row, choice: dict) -> dict:
     """The choice as the task takes it; Refused when it cannot be applied."""
     kind = (choice or {}).get("kind")
@@ -453,7 +477,9 @@ def normalise_choice(row, choice: dict) -> dict:
         if kind == "local" and rel == cur.get("path"):
             raise Refused("is-the-cover", "that image is the cover already")
         out["path"] = rel
-        if kind == "crop":
+        if kind == "crop" and choice.get("box") is not None:
+            out["box"] = check_box(choice["box"])
+        elif kind == "crop":
             side = choice.get("side") or "left"
             if side not in ("left", "right"):
                 raise Refused("bad-choice", "side is left or right", 422)
@@ -479,7 +505,7 @@ def fetch(settings, url: str, follow: bool = True) -> bytes:
     return data
 
 
-def prepare(data: bytes, side: str | None = None) -> bytes:
+def prepare(data: bytes, side: str | None = None, box: list[int] | None = None) -> bytes:
     """The bytes written as cover.jpg: a JPEG of at most MAX_PX a side
     (quality QUALITY); a JPEG that fits as it is is kept byte for byte."""
     from PIL import Image, ImageOps
@@ -490,13 +516,17 @@ def prepare(data: bytes, side: str | None = None) -> bytes:
     except Exception as e:  # noqa: BLE001
         raise tasks.Stopped(f"not an image that can be read ({type(e).__name__})") from None
     turned = im.getexif().get(0x0112, 1) not in (0, 1)  # an EXIF orientation to apply
-    if (not side and im.format == "JPEG" and not turned and max(im.size) <= MAX_PX and len(data) <= MAX_BYTES
-            and im.mode in ("RGB", "L")):  # fmt: skip
+    if (not side and not box and im.format == "JPEG" and not turned and max(im.size) <= MAX_PX
+            and len(data) <= MAX_BYTES and im.mode in ("RGB", "L")):  # fmt: skip
         return data
     if turned:
         im = ImageOps.exif_transpose(im)
     if side:
         im = im.crop(crop_box(im.size[0], im.size[1], side))
+    elif box:
+        if box[2] > im.size[0] or box[3] > im.size[1]:
+            raise tasks.Stopped(f"the square {box} is outside the image ({im.size[0]}x{im.size[1]}): nothing changed")
+        im = im.crop(tuple(box))
     im = im.convert("RGB")
     if max(im.size) > MAX_PX:
         im.thumbnail((MAX_PX, MAX_PX))
@@ -512,7 +542,9 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
     if kind in ("local", "crop"):
         with open(inside(folder, choice["path"]), "rb") as fh:
             data = fh.read()
-        return prepare(data, choice.get("side") if kind == "crop" else None)
+        if kind == "crop":
+            return prepare(data, choice.get("side"), choice.get("box"))
+        return prepare(data)
     if kind == "caa-release":
         return prepare(fetch(settings, f"{COVERARTARCHIVE}/release/{choice['mbid']}/front"))
     if kind == "caa-group":
