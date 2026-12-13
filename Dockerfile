@@ -28,6 +28,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
+# Image decodes allocate tens of MB at a time from many threads. glibc's
+# default (an arena per thread, a mmap threshold that rises as big blocks
+# are freed) keeps that memory: a page of scan thumbnails grew one process
+# to ~2 GB. Two arenas, and big blocks always mapped and handed back, keep
+# the same renders under 200 MB.
+ENV MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072
 
 FROM base AS test
 WORKDIR /src
