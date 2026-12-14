@@ -32,6 +32,7 @@
     input[type=search] { font: inherit; font-size: 14px; width: 320px; padding: 2px 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
     input[type=url] { font: inherit; font-size: 13px; width: 340px; padding: 1px 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
     #msg { min-height: 1.5em; }
+    [hidden] { display: none !important; }  /* a hidden crop editor stays hidden whatever its display */
     .cropper { margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
     .cropper .stage { position: relative; display: inline-block; user-select: none; touch-action: none; cursor: crosshair; line-height: 0; }
     .cropper .stage img { max-width: min(760px, 92vw); max-height: 560px; display: block; }
