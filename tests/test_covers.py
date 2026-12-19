@@ -38,12 +38,13 @@ def img(path, w, h, color=(200, 30, 30), fmt=None):
 def beets_lib(path, albums):
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE albums (id INTEGER PRIMARY KEY, album TEXT, albumartist TEXT, artpath BLOB,"
-                 " mb_albumid TEXT, mb_releasegroupid TEXT)")  # fmt: skip
+                 " mb_albumid TEXT, mb_releasegroupid TEXT, barcode TEXT, catalognum TEXT)")  # fmt: skip
     conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, album_id INTEGER, title TEXT, path BLOB)")
     for a in albums:
         art = str(a["art"]).encode() if a.get("art") else None
-        conn.execute("INSERT INTO albums VALUES (?, ?, ?, ?, ?, ?)",
-                     (a["id"], a["album"], "Artist", art, a.get("rid", ""), a.get("gid", "")))  # fmt: skip
+        conn.execute("INSERT INTO albums VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (a["id"], a["album"], "Artist", art, a.get("rid", ""), a.get("gid", ""),
+                      a.get("barcode", ""), a.get("catno", "")))  # fmt: skip
         for p in a["items"]:
             conn.execute("INSERT INTO items (album_id, title, path) VALUES (?, ?, ?)", (a["id"], "t", str(p).encode()))
     conn.commit()
@@ -827,3 +828,151 @@ def test_a_shrink_that_still_does_not_fit_changes_nothing(tmp_path, monkeypatch)
     with pytest.raises(tasks.Stopped) as e:
         covers.new_image(None, str(tmp_path), {"kind": "shrink", "path": "cover.png"})
     assert "still" in str(e.value)
+
+
+# --- looked up elsewhere by the album's ids ----------------------------------------------------------
+
+
+def jpeg(w, h, color=(30, 30, 200)):
+    out = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(out, "JPEG")
+    return out.getvalue()
+
+
+class FakeClient:
+    """Answers by URL (and query); every request kept, to show none searched by title."""
+
+    discogs_token = "t"
+
+    def __init__(self, answers, images):
+        self.answers, self.images, self.asked = answers, images, []
+        self.intervals, self.requests, self.cached = {}, 0, 0
+
+    def get_json(self, url, params=None, headers=None):
+        self.asked.append((url, dict(params or {})))
+        key = url + ("?" + "&".join(f"{k}={v}" for k, v in sorted((params or {}).items())) if params else "")
+        return self.answers.get(key, {})
+
+    def get_bytes(self, url, limit=0, follow=True):
+        self.asked.append((url, {"follow": follow}))
+        return self.images.get(url)
+
+
+DG = "https://i.discogs.com/abc/front.jpg"
+IT = "https://is1-ssl.mzstatic.com/image/thumb/x/y.jpg/3000x3000bb.jpg"
+
+
+def answers_for(rid=RID):
+    return {
+        f"https://musicbrainz.org/ws/2/release/{rid}?fmt=json&inc=url-rels": {"relations": []},
+        "https://api.discogs.com/database/search?barcode=4988018319559&type=release": {"results": []},
+        "https://api.discogs.com/database/search?catno=FLCL-0004&type=release": {
+            "results": [
+                {"id": 11, "title": "Artist - One", "catno": "FLCL-0004"},
+                {"id": 12, "title": "Someone Else - Other", "catno": "FLCL-0004"},  # the same number on another label
+                {"id": 13, "title": "Artist - One", "catno": "FLCL-4431"},
+            ]
+        },
+        "https://api.discogs.com/releases/11": {
+            "images": [
+                {"type": "secondary", "uri": DG, "width": 500, "height": 441},
+                {"type": "primary", "uri": "https://evil.example/x.jpg", "width": 1, "height": 1},
+            ]
+        },
+        "https://itunes.apple.com/lookup?entity=album&upc=4988018319559": {
+            "results": [
+                {"artworkUrl100": IT.replace("3000x3000", "100x100"), "collectionViewUrl": "https://music.apple.com/x"}
+            ]
+        },
+        "https://api.deezer.com/album/upc:4988018319559": {"error": {"code": 800}},
+    }
+
+
+def test_a_lookup_goes_by_the_albums_ids_never_its_title():
+    from yamlo import cover_lookup
+
+    a = {
+        "mb_albumid": RID,
+        "mb_releasegroupid": "",
+        "barcode": "4 988018 319559",
+        "catalognum": "FLCL-0004",
+        "albumartist": "ARTIST",
+        "album": "One",
+    }
+    c = FakeClient(answers_for(), {})
+    found, failed = cover_lookup.lookup(c, a)
+    assert failed == []
+    assert [(f["source"], f["url"], f["via"]) for f in found] == [
+        ("discogs", DG, "catalogue number FLCL-0004"),
+        ("itunes", IT, "barcode 4988018319559"),
+    ]
+    assert found[0]["page"] == "https://www.discogs.com/release/11"
+    for _url, params in c.asked:
+        assert not {"q", "title", "release_title", "artist", "term"} & set(params)
+    assert cover_lookup.same_artist("Band* - Band", "BAND") and cover_lookup.same_artist(
+        "Various - X", "Various Artists"
+    )
+    assert not cover_lookup.allowed("http://i.discogs.com/x.jpg") and not cover_lookup.allowed("https://evil.example/x")
+
+
+def test_the_lookup_task_keeps_what_it_found_and_a_choice_takes_only_that(library, monkeypatch):
+    s, lib = library
+    shutil.rmtree(lib / "Two")
+    img(lib / "Two" / "cover.jpg", 1000, 500)
+    dummy_items(lib / "Two")
+    conn = sqlite3.connect(s.beets_library)
+    conn.execute("UPDATE albums SET barcode = '4988018319559', catalognum = 'FLCL-0004', mb_albumid = ? WHERE id = 2",
+                 (RID,))  # fmt: skip
+    conn.commit()
+    conn.close()
+    w = scan(s)
+    fake = FakeClient(answers_for(), {DG: jpeg(500, 441), IT: jpeg(1500, 1500)})
+    monkeypatch.setattr(covers, "client_for", lambda settings: fake)
+    tid = tasks.enqueue(w.conn, covers.LOOKUP, {}, who="alice")
+    assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+    r = rows(w.conn)[2]
+    web = [c for c in r["candidates"] if c["kind"] == "web"]
+    assert [(c["source"], c["width"], c["height"]) for c in web] == [("discogs", 500, 441), ("itunes", 1500, 1500)]
+    assert r["state"] == "odd" and set(r["problems"]) == {"non-square"}
+    assert os.path.exists(covers.web_path(s, IT))  # fetched once, kept for the preview and the apply
+    # a rescan keeps what was found while the ids stay the same
+    w2 = scan(s)
+    assert [c["url"] for c in rows(w2.conn)[2]["candidates"] if c["kind"] == "web"] == [DG, IT]
+    # a run over all skips an album looked up before; asked for one album, it asks again
+    n = len(fake.asked)
+    tasks.enqueue(w.conn, covers.LOOKUP, {}, who="alice")
+    assert w.run_once() == "done" and len(fake.asked) == n
+    # the choice: only an image the lookup found
+    row = w.conn.execute("SELECT * FROM covers WHERE album_id = 2").fetchone()
+    assert covers.normalise_choice(row, {"kind": "web", "url": IT}) == {"kind": "web", "url": IT, "source": "itunes"}
+    with pytest.raises(Refused) as e:
+        covers.normalise_choice(row, {"kind": "web", "url": "https://i.discogs.com/other.jpg"})
+    assert e.value.rule == "not-found"
+    # the page shows them, previews come from the kept copy
+    client = TestClient(create_app(s))
+    page = client.get("/covers?q=2").text
+    assert "look it up elsewhere" in page and "by catalogue number FLCL-0004" in page
+    res = client.get("/api/v1/covers/2/web", params={"url": IT, "size": 200})
+    assert res.status_code == 200 and Image.open(io.BytesIO(res.content)).size == (200, 200)
+    assert client.get("/api/v1/covers/2/web", params={"url": "https://i.discogs.com/x.jpg"}).status_code == 404
+    res = client.post("/api/v1/covers/2/lookup", json={})
+    assert res.json().get("task"), res.json()
+
+
+@needs_audio
+def test_a_found_image_is_applied_from_its_kept_copy(album, monkeypatch):
+    s, w, folder, tracks = album
+    fake = FakeClient({}, {IT: jpeg(1500, 1500)})
+    monkeypatch.setattr(covers, "client_for", lambda settings: fake)
+    row = w.conn.execute("SELECT * FROM covers WHERE album_id = 7").fetchone()
+    cands = json.loads(row["candidates"])
+    cands[0]["web"] = {"ids": covers.cover_lookup.ids_of(covers.beets_albums(s.beets_library, 7)[0]),
+                       "found": [{"source": "itunes", "url": IT, "via": "barcode 1", "page": ""}]}  # fmt: skip
+    cands += covers.web_candidates(cands[0])
+    w.conn.execute("UPDATE covers SET candidates = ? WHERE album_id = 7", (json.dumps(cands),))
+    choice = covers.normalise_choice(w.conn.execute("SELECT * FROM covers WHERE album_id = 7").fetchone(),
+                                     {"kind": "web", "url": IT})  # fmt: skip
+    apply(w, choice)
+    assert Image.open(folder / "cover.jpg").size == (1500, 1500)
+    assert len(pictures(tracks[0])) == 1
+    assert [u for u, p in fake.asked] == [IT] and fake.asked[0][1] == {"follow": False}

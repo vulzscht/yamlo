@@ -52,7 +52,7 @@
   <p class="muted"><a href="/">yamlo</a> · odd covers first. Replace one from the album's own images (<code>artwork/</code> first), a sleeve's front panel, the Cover Art Archive (by the release, then its release group) or a URL; or clear it, or keep it. The old cover is kept in <code>artwork/</code>; the new one is embedded into every file through the guarded write. Never a search by artist and title.</p>
   {{ how([
   "Find the album with the search box, or go through the odd ones (the problem links narrow them).",
-  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square (or, ticked, a box of any shape) on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
+  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square (or, ticked, a box of any shape) on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. With nothing good here, <b>look it up elsewhere</b>: Discogs, iTunes and Deezer by the album's ids (never its title); what they have shows as more choices after a reload. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
   "The choice runs as a task: a new cover.jpg, embedded into every file. The old cover is kept in artwork/; the image you chose or cropped from is not changed.",
   "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>.",
   "An album marked <b>no-folder</b> points at files that were moved away: <b>plan the removal from beets…</b>, then run it on <a href='/deletes'>/deletes</a>."]) }}
@@ -74,6 +74,7 @@
     <a href="/covers/bulk">bulk fix: the rip's own fronts</a>
     <button id="scan">scan the library</button>
     <label class="muted"><input type="checkbox" id="caa"> also ask the Cover Art Archive (one request per release, cached)</label>
+    <button id="lookup" title="Discogs, iTunes and Deezer, by each odd album's release ids, barcode and catalogue number; albums looked up before are skipped">look up the odd ones elsewhere</button>
     {% if scan %}<span class="muted">last scan: task {{ scan.id }}, {{ scan.state }}, {{ scan.updated }}</span>{% endif %}
   </div>
   <div id="msg" class="muted"></div>
@@ -117,6 +118,12 @@
               <div>front panel, {{ c.side }} · {{ c.width }}×{{ c.height }}</div>
               <div class="name muted">{{ c.path }}</div>
               <button data-choice='{{ {"kind": "crop", "path": c.path, "side": c.side}|tojson|forceescape }}'>use this crop</button>
+            {% elif c.kind == 'web' %}
+              {% set src = {"discogs": "Discogs", "itunes": "iTunes", "deezer": "Deezer"}.get(c.source, c.source) %}
+              <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/web?url={{ c.url|urlencode }}&size=360" alt="" onerror="this.replaceWith('cannot be shown')"></div>
+              <div>{{ src }} · {{ c.width or '?' }}×{{ c.height or '?' }}{% if c.size %} · {{ '%.1f'|format(c.size / 1e6) }} MB{% endif %}</div>
+              <div class="name muted">by {{ c.via }}{% if c.page %} · <a href="{{ c.page }}" target="_blank" rel="noopener noreferrer">the page</a>{% endif %}</div>
+              <button data-choice='{{ {"kind": "web", "url": c.url}|tojson|forceescape }}'>use this</button>
             {% else %}
               {% set which = 'release' if c.kind == 'caa-release' else 'group' %}
               <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/caa/{{ which }}" alt="" onerror="this.replaceWith('none there')"></div>
@@ -142,6 +149,7 @@
       <div class="actions">
         <input type="url" placeholder="an image URL" data-url>
         <button data-url-apply>use the URL</button>
+        <button data-lookup title="Discogs, iTunes and Deezer, by the album's release ids, barcode and catalogue number: never by its title">look it up elsewhere</button>
         <button data-choice='{"kind": "keep"}'>keep the current one</button>
         <button class="danger" data-choice='{"kind": "clear"}' data-confirm="1">clear the cover</button>
       </div>
@@ -190,6 +198,19 @@
       return;
     }
   }
+  async function followLookup(card, id) {
+    for (;;) {
+      await pause(2000);
+      let t;
+      try { const r = await fetch(`/api/v1/tasks/${id}`); if (!r.ok) continue; t = await r.json(); } catch (e) { continue; }
+      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (lookup) ${t.state}…`, "muted", true); continue; }
+      card.classList.remove("busy");
+      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
+      const res = ((t.steps || []).find((s) => s.step === "lookup") || {}).result || {};
+      sayIn(card, res.found ? `task ${id} done: found something. Reload the page to see it.` : `task ${id} done: nothing found by the album's ids.`, res.found ? "ok" : "muted", true);
+      return;
+    }
+  }
   async function apply(card, choice) {
     if (choice.kind === "clear" && !confirm("Clear the cover? The old one is kept in artwork/; the files lose their embedded cover.")) return;
     if (card.classList.contains("busy")) return;
@@ -213,6 +234,16 @@
     card.querySelector("[data-url-apply]")?.addEventListener("click", () => {
       if (!url.value.trim()) { sayIn(card, "paste an image URL first", "bad"); return; }
       apply(card, { kind: "url", url: url.value.trim() });
+    });
+    // the album looked up on Discogs, iTunes and Deezer by its ids: the page shows what was found once reloaded
+    card.querySelector("[data-lookup]")?.addEventListener("click", async () => {
+      if (card.classList.contains("busy")) return;
+      card.classList.add("busy");
+      try {
+        const j = await post(`/api/v1/covers/${card.dataset.id}/lookup`, {});
+        sayIn(card, `task ${j.task} (lookup) queued…`);
+        followLookup(card, j.task);
+      } catch (e) { card.classList.remove("busy"); sayIn(card, String(e.message || e), "bad"); }
     });
     // an album whose folder is not there: its library-remove is planned; a person runs it on /deletes
     card.querySelector("[data-forget]")?.addEventListener("click", async (ev) => {
@@ -369,6 +400,10 @@
       ed = ed || cropper(card);
       ed.openJoin(a, b.dataset.join);
     }));
+  });
+  document.getElementById("lookup").addEventListener("click", async () => {
+    try { const j = await post("/api/v1/covers/lookup", {}); say(`lookup queued: task ${j.task} (about 10 s an album; reload when it is done)`, "ok"); }
+    catch (e) { say(String(e.message || e), "bad"); }
   });
   document.getElementById("scan").addEventListener("click", async () => {
     try { const j = await post("/api/v1/covers/scan", { caa: document.getElementById("caa").checked }); say(`scan queued: task ${j.task}`, "ok"); }

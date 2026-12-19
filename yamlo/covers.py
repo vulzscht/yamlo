@@ -1,6 +1,10 @@
 """Covers: every album's cover looked at, and a person's choice applied.
 
 Task kinds:
+  covers-lookup the odd albums (or one album) looked up by their ids:
+                Discogs, iTunes, Deezer (yamlo.cover_lookup); the images
+                fetched once into <data>/cover-web, for the page's preview
+                and the apply.
   covers-scan   over beets' library (read-only): each album's cover and what
                 is odd about it, into the `covers` table (PROBLEMS below), with
                 the candidates a person may choose from:
@@ -24,6 +28,9 @@ Task kinds:
                   - the Cover Art Archive's front of the release, then of the
                     release group (with `caa: true` the scan asks whether
                     they exist: one HEAD each, cached);
+                  - what a lookup found by the album's ids on Discogs, iTunes
+                    and Deezer (`web`; yamlo.cover_lookup), kept with the
+                    row while the ids stay the same;
                   - a URL the person pastes, or no cover at all (clear);
                   - the current cover itself, re-saved (`shrink`) when it is
                     too big for a music server: a JPEG as any new image is.
@@ -68,7 +75,7 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import db, library, tasks, write
+from . import cover_lookup, db, library, tasks, write
 from .net import COVERARTARCHIVE, NetError
 from .review import UUID, Refused
 from .text import COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
@@ -91,7 +98,7 @@ LOCAL_SHOWN = 60  # images of one folder kept as candidates
 CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
 # an earlier cover kept in artwork/, and why it went (keep_old, and the scripts before it)
 SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
-CHOICES = ("local", "crop", "join", "shrink", "caa-release", "caa-group", "url", "clear", "keep")
+CHOICES = ("local", "crop", "join", "shrink", "caa-release", "caa-group", "web", "url", "clear", "keep")
 PROBLEMS = {
     "no-folder": "the album's folder is not there: beets' rows point at files moved away",
     "no-cover": "no cover",
@@ -104,6 +111,7 @@ PROBLEMS = {
 DONE_STATES = ("applied", "kept", "partial")
 APPLY = "cover-apply"
 SCAN = "covers-scan"
+LOOKUP = "covers-lookup"
 
 
 # --- reading beets' library and the images ---------------------------------------------
@@ -119,12 +127,13 @@ def beets_albums(path, album_id: int | None = None, base: str = "") -> list[dict
     try:
         conn.row_factory = sqlite3.Row
         cols = {r[1] for r in conn.execute("PRAGMA table_info(albums)")}
-        want = [c for c in ("album", "albumartist", "artpath", "mb_albumid", "mb_releasegroupid") if c in cols]
+        names = ("album", "albumartist", "mb_albumid", "mb_releasegroupid", "barcode", "catalognum")
+        want = [c for c in (*names, "artpath") if c in cols]
         where, params = (" WHERE id = ?", (album_id,)) if album_id is not None else ("", ())
         albums = {}
         for r in conn.execute(f"SELECT {', '.join(['id', *want])} FROM albums{where}", params):
             a = {"id": int(r["id"]), "items": []}
-            for c in ("album", "albumartist", "mb_albumid", "mb_releasegroupid"):
+            for c in names:
                 a[c] = str(r[c] or "") if c in want else ""
             art = r["artpath"] if "artpath" in want else None
             a["artpath"] = library.path_of(art, base) if art else ""
@@ -221,11 +230,13 @@ def inside(folder: str, rel: str) -> str:
 # --- what is odd, and what may replace it ----------------------------------------------
 
 
-def current_of(a: dict, caa: dict | None = None) -> dict:
+def current_of(a: dict, caa: dict | None = None, web: dict | None = None) -> dict:
     c = {"kind": "current", "album": a["album"], "albumartist": a["albumartist"], "mb_albumid": a["mb_albumid"],
          "mb_releasegroupid": a["mb_releasegroupid"], "artpath": a["artpath"], "path": "", "exists": False}  # fmt: skip
     if caa and caa.get("release") == a["mb_albumid"]:
         c["caa"] = caa
+    if web and web.get("ids") == cover_lookup.ids_of(a):
+        c["web"] = web
     if not (a["folder"] and os.path.isdir(a["folder"])):
         c["no_folder"] = True
     art = a["artpath"]
@@ -294,7 +305,12 @@ def candidates_of(a: dict, cur: dict) -> list[dict]:
     if UUID.fullmatch(a["mb_releasegroupid"] or "") and caa.get("group_front") is not False:
         out.append({"kind": "caa-group", "url": f"{COVERARTARCHIVE}/release-group/{a['mb_releasegroupid']}/front",
                     "checked": caa.get("group_front") is True})  # fmt: skip
+    out += web_candidates(cur)
     return out
+
+
+def web_candidates(cur: dict) -> list[dict]:
+    return [{"kind": "web", **f} for f in (cur.get("web") or {}).get("found", [])]
 
 
 def codes(problems: list[dict]) -> list[str]:
@@ -359,7 +375,7 @@ def rescan_one(conn, settings, aid: int) -> None:
         return
     a = albums[0]
     known = stored(conn)
-    cur = current_of(a, (known.get(aid) or {}).get("caa"))
+    cur = current_of(a, (known.get(aid) or {}).get("caa"), (known.get(aid) or {}).get("web"))
     known[aid] = cur
     store(conn, aid, a["folder"], problems_of(cur, same_images(known).get(aid, [])), candidates_of(a, cur))
 
@@ -374,7 +390,8 @@ def step_local(run: tasks.Run) -> dict:
     for n, a in enumerate(albums):
         if n % 50 == 0 and run.stopping():
             raise tasks.Interrupted()
-        currents[a["id"]] = current_of(a, (known.get(a["id"]) or {}).get("caa"))
+        prev = known.get(a["id"]) or {}
+        currents[a["id"]] = current_of(a, prev.get("caa"), prev.get("web"))
     if albums and all(c.get("no_folder") for c in currents.values()):
         raise tasks.Stopped("no album's folder is there: is the music share mounted?")
     same = same_images(currents)
@@ -450,6 +467,87 @@ def step_caa(run: tasks.Run) -> dict:
 
 
 tasks.kind(SCAN, [("local", step_local), ("caa", step_caa)])
+
+
+# --- covers-lookup -------------------------------------------------------------------------
+
+
+def web_path(settings, url: str) -> str:
+    return os.path.join(str(settings.data_dir), "cover-web", hashlib.sha1(url.encode()).hexdigest())
+
+
+def web_image(settings, url: str, client=None) -> bytes:
+    """A found image's bytes, fetched once (no redirect followed) and kept
+    in <data>/cover-web; b"" when it is not there. Only the lookup's hosts."""
+    if not cover_lookup.allowed(url):
+        raise Refused("bad-url", "not an image host the lookup uses", 422)
+    path = web_path(settings, url)
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return fh.read()
+    data = (client or client_for(settings)).get_bytes(url, FETCH_LIMIT, follow=False) or b""
+    if data:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    return data
+
+
+def step_lookup(run: tasks.Run) -> dict:
+    """The odd albums (or `album_id`) looked up by their ids. An album whose
+    ids were looked up before is skipped in a run over all; one whose
+    sources did not answer is asked again next time. Five albums in a row
+    with a source not answering stop the task (resume to go on)."""
+    s, only = run.settings, run.args.get("album_id")
+    if only is not None:
+        rows = run.conn.execute("SELECT * FROM covers WHERE album_id = ?", (int(only),)).fetchall()
+    else:
+        rows = run.conn.execute("SELECT * FROM covers WHERE state = 'odd' ORDER BY album_id").fetchall()
+    albums = {a["id"]: a for a in beets_albums(s.beets_library, int(only) if only is not None else None,
+                                               str(s.library_dir or ""))}  # fmt: skip
+    client = client_for(s)
+    client.intervals.update(cover_lookup.INTERVALS)
+    asked = found = skipped = errors = 0
+    for r in rows:
+        if run.stopping():
+            raise tasks.Interrupted()
+        a, problems = albums.get(r["album_id"]), json.loads(r["problems"] or "[]")
+        if a is None or "no-folder" in codes(problems):
+            continue
+        cands = json.loads(r["candidates"] or "[]")
+        cur = cands[0] if cands else {}
+        ids = cover_lookup.ids_of(a)
+        if only is None and (cur.get("web") or {}).get("ids") == ids:
+            skipped += 1
+            continue
+        hits, failed = cover_lookup.lookup(client, a, bool(client.discogs_token))
+        errors = errors + 1 if failed else 0
+        if errors >= CAA_ERRORS:
+            raise tasks.Stopped(f"a source does not answer ({failed[0]}); resume to go on")
+        kept = []
+        for h in hits:
+            try:
+                data = web_image(s, h["url"], client)
+            except (NetError, Refused) as e:
+                log.warning("cover image %s: %s", h["source"], e)
+                continue
+            if data:
+                info = image_info(web_path(s, h["url"]))
+                if not info.get("unreadable"):
+                    kept.append({**h, "width": info["width"], "height": info["height"], "size": info["size"]})
+        asked += 1
+        found += bool(kept)
+        if failed and not kept:
+            continue  # nothing stored: asked again next time
+        cur["web"] = {"ids": ids, "found": kept, "at": db.now()}
+        cands = [cur, *(c for c in cands[1:] if c.get("kind") != "web"), *web_candidates(cur)]
+        store(run.conn, r["album_id"], r["path"], problems, cands)
+    return {"asked": asked, "found": found, "skipped": skipped, "requests": client.requests, "cached": client.cached}
+
+
+tasks.kind(LOOKUP, [("lookup", step_lookup)])
 
 
 # --- cover-apply ---------------------------------------------------------------------------
@@ -561,6 +659,12 @@ def normalise_choice(row, choice: dict) -> dict:
         if not UUID.fullmatch(mbid):
             raise Refused("no-release", "the album has no MusicBrainz id for that", 409)
         out["mbid"] = mbid
+    elif kind == "web":
+        url = str(choice.get("url") or "")
+        hit = next((c for c in cands[1:] if c.get("kind") == "web" and c.get("url") == url), None)
+        if hit is None or not cover_lookup.allowed(url):
+            raise Refused("not-found", "that image is not one the album's lookup found: look it up again", 409)
+        out.update(url=url, source=hit.get("source", ""))
     elif kind == "url":
         check_url(str(choice.get("url") or ""))
         out["url"] = str(choice["url"])
@@ -661,6 +765,14 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
         return prepare(fetch(settings, f"{COVERARTARCHIVE}/release/{choice['mbid']}/front"))
     if kind == "caa-group":
         return prepare(fetch(settings, f"{COVERARTARCHIVE}/release-group/{choice['mbid']}/front"))
+    if kind == "web":
+        try:
+            data = web_image(settings, choice["url"])
+        except NetError as e:
+            raise tasks.Stopped(f"the image could not be fetched: {e}") from None
+        if not data:
+            raise tasks.Stopped("the image is not there any more: look the album up again")
+        return prepare(data)
     check_url(choice["url"])
     # a pasted URL: its host was checked, so no redirect elsewhere is followed
     return prepare(fetch(settings, choice["url"], follow=False))
