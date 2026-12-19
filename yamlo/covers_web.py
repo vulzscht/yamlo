@@ -249,7 +249,7 @@ def register(app: FastAPI, settings, status, who) -> None:
         pages = max(1, -(-data["total"] // PAGE))
         ctx = {"d": data, "state": state, "problem": problem, "q": q, "page": min(page, pages), "pages": pages,
                "states": STATES, "problem_names": covers.PROBLEMS, "who": who(request), "busy": busy,
-               "box_min": covers.BOX_MIN, "scan": dict(scan) if scan else None}  # fmt: skip
+               "box_min": covers.BOX_MIN, "max_px": covers.MAX_PX, "scan": dict(scan) if scan else None}  # fmt: skip
         return TEMPLATES.TemplateResponse(request, "covers.html", ctx)
 
     @app.get("/api/v1/covers")
@@ -276,7 +276,7 @@ def register(app: FastAPI, settings, status, who) -> None:
             plan = covers.bulk_plan(c)
         finally:
             c.close()
-        ctx = {"plan": plan, "who": who(request), "min_px": covers.BULK_MIN_PX}
+        ctx = {"plan": plan, "who": who(request), "min_px": covers.BULK_MIN_PX, "max_px": covers.MAX_PX}
         return TEMPLATES.TemplateResponse(request, "covers_bulk.html", ctx)
 
     @app.get("/api/v1/covers/applies")
