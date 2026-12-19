@@ -15,6 +15,7 @@ the Cover Art Archive's thumbnail of the album's front through.
 """
 
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -44,7 +45,8 @@ IMG_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options
 class ChoiceBody(BaseModel):
     """kind: local | crop (path in the album's folder; side left|right, or
     box [x0, y0, x1, y1] a square in the image's pixels; turn 90|180|270
-    degrees clockwise first, for a scan made on its side) | caa-release |
+    degrees clockwise first, for a scan made on its side) | join (paths: two
+    images that overlap; box on the joined image) | caa-release |
     caa-group | url (url) | clear | keep."""
 
     kind: str
@@ -52,6 +54,7 @@ class ChoiceBody(BaseModel):
     side: str | None = None
     box: list[int] | None = None
     turn: int | None = None
+    paths: list[str] | None = None
     url: str | None = None
 
 
@@ -147,6 +150,22 @@ def decoding(pixels: int):
         with _budget:
             _in_flight[0] -= pixels
             _budget.notify_all()
+
+
+JOIN_PX = 6_000_000  # what a join's preview holds decoded: the search's levels and two scaled parts
+
+
+@functools.lru_cache(maxsize=64)
+def _join_plan(a: str, b: str, stamp: tuple) -> dict:
+    from . import join
+
+    return join.plan(a, b)
+
+
+def join_plan(a: str, b: str) -> dict:
+    """join.plan, kept while neither file changes."""
+    sa, sb = os.stat(a), os.stat(b)
+    return _join_plan(a, b, (sa.st_size, sa.st_mtime_ns, sb.st_size, sb.st_mtime_ns))
 
 
 def thumb_cache(path: str, size: int | None, side: str | None, turn: int = 0) -> str:
@@ -345,6 +364,40 @@ def register(app: FastAPI, settings, status, who) -> None:
                                        who(request)))  # fmt: skip
         finally:
             c.close()
+
+    @app.get("/api/v1/covers/{album_id}/join")
+    def api_join(album_id: int, a: str, b: str, size: int = 1000):
+        """Two images of the album's folder joined where they overlap, at most
+        `size` px a side. X-Full-Size: the joined image's own size, which a
+        square drawn on it is measured in; X-Join-Doubtful: 1 when the two
+        hardly match (likely not parts of one image)."""
+        from . import join
+
+        c = conn()
+        try:
+            folder = row_of(c, album_id)["path"]
+        finally:
+            c.close()
+        pa, pb = covers.inside(folder, a), covers.inside(folder, b)
+        if pa == pb:
+            raise Refused("bad-choice", "two different images are joined", 422)
+        try:
+            if any(thumbs.needs_child(x, None)[0] for x in (pa, pb)):
+                raise Refused("too-big", "an image this big is not joined here", 413)
+            with decoding(JOIN_PX):
+                p = join_plan(pa, pb)
+                im = join.joined(pa, pb, p, min(1.0, min(max(size, 200), 1200) / max(p["size"])))
+                out = io.BytesIO()
+                im.save(out, "JPEG", quality=85)
+        except join.NoJoin as e:
+            raise Refused("no-join", str(e), 422) from None
+        except Refused:
+            raise
+        except Exception:  # noqa: BLE001 -- an image Pillow cannot read
+            raise Refused("unreadable", "the images cannot be read", 415) from None
+        headers = IMG_HEADERS | {"X-Full-Size": "x".join(map(str, p["size"])),
+                                 "X-Join-Doubtful": "1" if p["err"] > join.DOUBTFUL else "0"}  # fmt: skip
+        return Response(out.getvalue(), media_type="image/jpeg", headers=headers)
 
     @app.get("/api/v1/covers/{album_id}/image/{path:path}")
     def api_image(album_id: int, path: str, size: int | None = None, crop: str | None = None, turn: int = 0):

@@ -38,6 +38,7 @@
     .cropper .stage img { max-width: min(760px, 92vw); max-height: 560px; display: block; }
     .result { margin-top: 8px; font-weight: bold; }
     .result:empty { display: none; }
+    .tile.picked .img { outline: 3px solid var(--ok); }
     .card.busy button { pointer-events: none; opacity: .5; }
     .cropper .sq { position: absolute; border: 2px solid #fff; outline: 1px solid #000; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); cursor: move; }
     .cropper canvas { width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 4px; }
@@ -51,7 +52,7 @@
   <p class="muted"><a href="/">yamlo</a> · odd covers first. Replace one from the album's own images (<code>artwork/</code> first), a sleeve's front panel, the Cover Art Archive (by the release, then its release group) or a URL; or clear it, or keep it. The old cover is kept in <code>artwork/</code>; the new one is embedded into every file through the guarded write. Never a search by artist and title.</p>
   {{ how([
   "Find the album with the search box, or go through the odd ones (the problem links narrow them).",
-  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square on any image (<b>↺ / ↻</b> turn a scan made on its side first), or paste a URL. Or <b>keep the current one</b>, or <b>clear the cover</b>.",
+  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. Or <b>keep the current one</b>, or <b>clear the cover</b>.",
   "The choice runs as a task: a new cover.jpg, embedded into every file. The old cover is kept in artwork/; the image you chose or cropped from is not changed.",
   "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>."]) }}
   <form method="get" class="actions">
@@ -101,7 +102,7 @@
               <div>{{ c.width or '?' }}×{{ c.height or '?' }} · {{ '%.1f'|format(c.size / 1e6) }} MB</div>
               <div class="name muted">{{ c.path }}</div>
               {% if c.flag %}<div class="warn">{{ c.flag }}</div>{% endif %}
-              {% if c.unreadable %}<div class="bad">cannot be read</div>{% else %}<button data-choice='{{ {"kind": "local", "path": c.path}|tojson|forceescape }}'>use this</button>{% endif %}{% if not c.unreadable and (c.width or 0) >= box_min and (c.height or 0) >= box_min %} <button data-crop="{{ c.path }}" data-w="{{ c.width }}" data-h="{{ c.height }}">crop…</button>{% endif %}
+              {% if c.unreadable %}<div class="bad">cannot be read</div>{% else %}<button data-choice='{{ {"kind": "local", "path": c.path}|tojson|forceescape }}'>use this</button>{% endif %}{% if not c.unreadable and (c.width or 0) >= box_min and (c.height or 0) >= box_min %} <button data-crop="{{ c.path }}" data-w="{{ c.width }}" data-h="{{ c.height }}">crop…</button> <button data-join="{{ c.path }}" title="a sleeve scanned in two parts: press it here and on the other part">join…</button>{% endif %}
             {% elif c.kind == 'crop' %}
               <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ c.path|urlencode }}?size=360&crop={{ c.side }}" alt=""></div>
               <div>front panel, {{ c.side }} · {{ c.width }}×{{ c.height }}</div>
@@ -122,7 +123,7 @@
           <canvas width="360" height="360"></canvas>
           <div class="muted" data-crop-info></div>
           <label>size <input type="range" data-crop-size min="1" max="100" value="100"></label>
-          <div><button data-turn="270" title="a scan made on its side">↺ turn left</button> <button data-turn="90" title="a scan made on its side">↻ turn right</button></div>
+          <div data-turns><button data-turn="270" title="a scan made on its side">↺ turn left</button> <button data-turn="90" title="a scan made on its side">↻ turn right</button></div>
           <div class="muted">drag the square to move it, or draw a new one; turn a scan made on its side first. The image itself is not changed.</div>
           <div><button data-crop-use>use this square</button> <button data-crop-whole hidden>use the whole image, turned</button> <button data-crop-cancel>cancel</button></div>
         </div>
@@ -155,11 +156,12 @@
     if (!r.ok) throw Object.assign(new Error(j.detail || r.status), { rule: j.rule });
     return j;
   }
-  // what a card's action did, said in the card itself, under its images
-  function sayIn(card, text, cls) {
+  // what a card's action did, said in the card itself, under its images; a task's later
+  // states (quiet) do not move the page: the person may be working on another card by then
+  function sayIn(card, text, cls, quiet) {
     const el = card.querySelector("[data-result]");
     el.textContent = text; el.className = `result ${cls || "muted"}`;
-    el.scrollIntoView({ block: "nearest" });
+    if (!quiet) el.scrollIntoView({ block: "nearest" });
   }
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   async function follow(card, id, kind) {
@@ -167,11 +169,11 @@
       await pause(2000);
       let t;
       try { const r = await fetch(`/api/v1/tasks/${id}`); if (!r.ok) continue; t = await r.json(); } catch (e) { continue; }
-      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (${kind}) ${t.state}…`); continue; }
+      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (${kind}) ${t.state}…`, "muted", true); continue; }
       card.classList.remove("busy");
-      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad"); return; }
+      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
       sayIn(card, kind === "clear" ? `task ${id} done: the cover is cleared.` :
-        `task ${id} done: the new cover is in place and embedded. Reload the page for the album's new state.`, "ok");
+        `task ${id} done: the new cover is in place and embedded. Reload the page for the album's new state.`, "ok", true);
       const box = card.querySelector(".tile.current .img");
       if (box && kind !== "clear") box.innerHTML = `<img src="/api/v1/covers/${card.dataset.id}/image/cover.jpg?size=360&v=${id}" alt="">`;
       return;
@@ -208,7 +210,8 @@
     const el = card.querySelector(".cropper"), img = el.querySelector("img"), sq = el.querySelector(".sq");
     const cv = el.querySelector("canvas"), info = el.querySelector("[data-crop-info]"), range = el.querySelector("[data-crop-size]");
     const whole = el.querySelector("[data-crop-whole]");
-    let path = "", W = 0, H = 0, turn = 0, s = { x: 0, y: 0, n: 0 }, drag = null;
+    const turns = el.querySelector("[data-turns]");
+    let path = "", parts = null, W = 0, H = 0, turn = 0, s = { x: 0, y: 0, n: 0 }, drag = null;
     const shown = () => [img.clientWidth, img.clientHeight];
     const full = () => Math.max(W, H) / Math.max(img.clientWidth, img.clientHeight);  // full px per shown px
     const minN = () => Math.ceil(BOX_MIN / full());
@@ -237,15 +240,33 @@
     }
     function load() {
       whole.hidden = !turn;
+      turns.hidden = !!parts;
       img.onload = () => {
         const [sw, sh] = shown();
-        s.n = Math.min(sw, sh); s.x = sw - s.n; s.y = 0;  // a sleeve's front is on the right
+        // a sleeve's front is on the right; a joined front, in the middle
+        s.n = Math.min(sw, sh); s.x = parts ? (sw - s.n) / 2 : sw - s.n; s.y = parts ? (sh - s.n) / 2 : 0;
         draw(); el.scrollIntoView({ block: "nearest" });
       };
-      img.src = `/api/v1/covers/${card.dataset.id}/image/${encodeURIComponent(path).replace(/%2F/g, "/")}?size=1000` +
-        (turn ? `&turn=${turn}` : "");
+      if (!parts) {
+        img.src = `/api/v1/covers/${card.dataset.id}/image/${enc(path)}?size=1000` + (turn ? `&turn=${turn}` : "");
+        return;
+      }
+      // a join: its preview says the joined image's own size, which the square is measured in
+      fetch(`/api/v1/covers/${card.dataset.id}/join?a=${encodeURIComponent(parts[0])}&b=${encodeURIComponent(parts[1])}&size=1000`)
+        .then(async (r) => {
+          if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.detail || r.status); }
+          [W, H] = (r.headers.get("X-Full-Size") || "0x0").split("x").map(Number);
+          sayIn(card, r.headers.get("X-Join-Doubtful") === "1"
+            ? "joined, but the two hardly match: check that they are parts of one image" : "joined: draw the square on it", r.headers.get("X-Join-Doubtful") === "1" ? "bad" : "ok");
+          img.src = URL.createObjectURL(await r.blob());
+        })
+        .catch((e) => { el.hidden = true; sayIn(card, `join: ${e.message || e}`, "bad"); });
     }
-    function open(p, w, h) { path = p; W = w; H = h; turn = 0; el.hidden = false; load(); }
+    function open(p, w, h) { path = p; parts = null; W = w; H = h; turn = 0; el.hidden = false; load(); }
+    function openJoin(a, b) {
+      parts = [a, b]; path = `${a} + ${b}, joined`; W = H = 0; turn = 0; el.hidden = false;
+      sayIn(card, "joining the two parts…"); load();
+    }
     el.querySelectorAll("[data-turn]").forEach((b) => b.addEventListener("click", () => { turn = (turn + +b.dataset.turn) % 360; load(); }));
     const at = (e) => { const r = img.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     el.querySelector(".stage").addEventListener("pointerdown", (e) => {
@@ -269,16 +290,31 @@
       s.n = lo + (hi - lo) * range.value / 100; s.x = cx - s.n / 2; s.y = cy - s.n / 2; draw();
     });
     const turnIf = () => (turn ? { turn } : {});
-    el.querySelector("[data-crop-use]").addEventListener("click", () => apply(card, { kind: "crop", path, box: box(), ...turnIf() }));
+    el.querySelector("[data-crop-use]").addEventListener("click", () =>
+      apply(card, parts ? { kind: "join", paths: parts, box: box() } : { kind: "crop", path, box: box(), ...turnIf() }));
     whole.addEventListener("click", () => apply(card, { kind: "local", path, ...turnIf() }));
     el.querySelector("[data-crop-cancel]").addEventListener("click", () => { el.hidden = true; img.removeAttribute("src"); });
-    return open;
+    return { open, openJoin };
   }
+  const enc = (p) => encodeURIComponent(p).replace(/%2F/g, "/");
   document.querySelectorAll(".card").forEach((card) => {
-    let open = null;
+    let ed = null, first = null;
     card.querySelectorAll("button[data-crop]").forEach((b) => b.addEventListener("click", () => {
-      open = open || cropper(card);
-      open(b.dataset.crop, +b.dataset.w, +b.dataset.h);
+      ed = ed || cropper(card);
+      ed.open(b.dataset.crop, +b.dataset.w, +b.dataset.h);
+    }));
+    // join: the first press picks one part, a press on another tile joins them
+    card.querySelectorAll("button[data-join]").forEach((b) => b.addEventListener("click", () => {
+      if (!first) {
+        first = b; b.closest(".tile").classList.add("picked");
+        sayIn(card, `join: ${b.dataset.join} is one part; now press join… on the other one (this one again: cancel)`);
+        return;
+      }
+      const a = first.dataset.join;
+      first.closest(".tile").classList.remove("picked"); first = null;
+      if (a === b.dataset.join) { sayIn(card, "join cancelled"); return; }
+      ed = ed || cropper(card);
+      ed.openJoin(a, b.dataset.join);
     }));
   });
   document.getElementById("scan").addEventListener("click", async () => {
