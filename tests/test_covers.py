@@ -731,3 +731,57 @@ def test_the_join_route_previews_the_joined_parts_with_their_full_size(library):
     assert r.json()["rule"] == "outside-folder"
     page = client.get("/covers", params={"state": "all"})
     assert 'data-join="artwork/a.jpg"' in page.text
+
+
+@needs_audio
+def test_an_oversize_cover_is_shrunk_and_kept(album, monkeypatch):
+    s, w, folder, tracks = album
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    big = Image.fromarray((rng.random((12, 12, 3)) * 255).astype("uint8")).resize(
+        (1500, 1500), Image.Resampling.BICUBIC
+    )
+    big.save(folder / "cover.png")
+    original = (folder / "cover.png").read_bytes()
+    lib = sqlite3.connect(s.beets_library)
+    lib.execute("UPDATE albums SET artpath = ? WHERE id = 7", (str(folder / "cover.png").encode(),))
+    lib.commit()
+    lib.close()
+    monkeypatch.setattr(covers, "MAX_BYTES", len(original) - 1)  # this cover: too big for the music server
+    tasks.enqueue(w.conn, covers.SCAN, {}, who="alice")
+    assert w.run_once() == "done"
+    assert "oversize" in rows(w.conn)[7]["problems"]
+    plan = {p["album_id"]: p for p in covers.bulk_plan(w.conn)}
+    assert plan[7]["pick"] == {"kind": "shrink", "path": "cover.png", "width": 1500, "height": 1500}
+    row = w.conn.execute("SELECT * FROM covers WHERE album_id = 7").fetchone()
+    apply(w, covers.normalise_choice(row, {"kind": "shrink"}))  # as the page's request is
+    new = Image.open(folder / "cover.jpg")
+    assert new.format == "JPEG" and new.size == (1500, 1500) and os.path.getsize(folder / "cover.jpg") < len(original)
+    assert (folder / "artwork" / "cover (replaced, was the cover).png").read_bytes() == original
+    assert len(pictures(tracks[0])) == 1
+    d = json.loads(rows(w.conn)[7]["decision"])
+    assert d["choice"] == {"kind": "shrink", "path": "cover.png"} and d["outcome"] == "applied"
+    assert d["result"]["cover"] == str(folder / "cover.jpg")
+    # beets' artpath moves to cover.jpg by `beet modify`, which this setup has no beets for: done by hand here
+    lib = sqlite3.connect(s.beets_library)
+    lib.execute("UPDATE albums SET artpath = ? WHERE id = 7", (str(folder / "cover.jpg").encode(),))
+    lib.commit()
+    lib.close()
+    covers.rescan_one(w.conn, s, 7)
+    assert rows(w.conn)[7]["problems"] == {}  # no longer oversize
+    # the new cover fits: nothing to shrink
+    with pytest.raises(Refused) as e:
+        covers.normalise_choice(
+            w.conn.execute("SELECT * FROM covers WHERE album_id = 7").fetchone(), {"kind": "shrink"}
+        )
+    assert e.value.rule == "fits"
+
+
+def test_a_shrink_that_still_does_not_fit_changes_nothing(tmp_path, monkeypatch):
+    p = tmp_path / "cover.png"
+    img(p, 800, 800)
+    monkeypatch.setattr(covers, "MAX_BYTES", 10)
+    with pytest.raises(tasks.Stopped) as e:
+        covers.new_image(None, str(tmp_path), {"kind": "shrink", "path": "cover.png"})
+    assert "still" in str(e.value)

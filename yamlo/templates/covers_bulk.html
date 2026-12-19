@@ -37,7 +37,7 @@
 <body>
 <main>
   <h1>Covers: bulk fix</h1>
-  <p class="muted"><a href="/covers">covers</a> · albums with no cover or a non-square one whose folder holds a square image named as the front (front, cover, folder or f, at least {{ min_px }} px), and the image each would take. Untick any that look wrong, then apply the ticked ones: each is a cover apply like one from the Covers page (the old cover kept in artwork/, the image embedded, the audio hash checked). A row that changed since this page was opened is skipped.</p>
+  <p class="muted"><a href="/covers">covers</a> · albums with no cover or a non-square one whose folder holds a square image named as the front (front, cover, folder or f, at least {{ min_px }} px), and the image each would take; and albums whose square cover is too big for a music server (over 20 MB), each to be shrunk. Untick any that look wrong, then apply the ticked ones: each is a cover apply like one from the Covers page (the old cover kept in artwork/, the image embedded, the audio hash checked). A row that changed since this page was opened is skipped.</p>
   {{ how([
   "Look down the list: each album and the image it would take.",
   "Untick any that look wrong (<b>untick all</b>, then tick a few, works too).",
@@ -54,7 +54,7 @@
     <div class="row" data-id="{{ p.album_id }}" data-version="{{ p.version }}" data-path="{{ p.pick.path }}">
       <input type="checkbox" checked aria-label="apply to album {{ p.album_id }}">
       <div><div class="img">{% if p.current %}<img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.current|urlencode }}?size=300" alt="">{% else %}no cover{% endif %}</div><div class="muted name">now{% if p.current %}: {{ p.current }}{% if p.current_size[0] %} ({{ p.current_size[0] }}×{{ p.current_size[1] }}){% endif %}{% endif %}</div></div>
-      <div class="pick"><div class="img"><img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.pick.path|urlencode }}?size=300" alt=""></div><div class="name">{{ p.pick.path }} ({{ p.pick.width }}×{{ p.pick.height }})</div></div>
+      <div class="pick"><div class="img"><img loading="lazy" src="/api/v1/covers/{{ p.album_id }}/image/{{ p.pick.path|urlencode }}?size=300" alt=""></div><div class="name">{% if p.pick.kind == "shrink" %}the same, shrunk: re-saved as a JPEG of at most {{ max_px }} px, {{ p.current_mb }} MB now{% else %}{{ p.pick.path }} ({{ p.pick.width }}×{{ p.pick.height }}){% endif %}</div></div>
       <div class="about"><div class="state" data-state></div><b>{{ p.albumartist }} - {{ p.album }}</b><div class="muted">album {{ p.album_id }} · {{ p.problems|join(", ") }}</div><div class="muted name">{{ p.folder }}</div></div>
     </div>
   {% else %}

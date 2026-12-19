@@ -22,7 +22,9 @@ Task kinds:
                   - the Cover Art Archive's front of the release, then of the
                     release group (with `caa: true` the scan asks whether
                     they exist: one HEAD each, cached);
-                  - a URL the person pastes, or no cover at all (clear).
+                  - a URL the person pastes, or no cover at all (clear);
+                  - the current cover itself, re-saved (`shrink`) when it is
+                    too big for a music server: a JPEG as any new image is.
                 Never a search by artist and title: it hands back other
                 albums' covers.
   cover-apply   one album, one choice: the new cover.jpg is written (none for
@@ -82,7 +84,7 @@ LOCAL_SHOWN = 60  # images of one folder kept as candidates
 CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
 # an earlier cover kept in artwork/, and why it went (keep_old, and the scripts before it)
 SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
-CHOICES = ("local", "crop", "join", "caa-release", "caa-group", "url", "clear", "keep")
+CHOICES = ("local", "crop", "join", "shrink", "caa-release", "caa-group", "url", "clear", "keep")
 PROBLEMS = {
     "no-cover": "no cover",
     "unreadable": "not an image that can be read",
@@ -527,6 +529,14 @@ def normalise_choice(row, choice: dict) -> dict:
             raise Refused("bad-box", "a join needs the square drawn on the joined image", 422)
         out["paths"] = list(paths)
         out["box"] = check_box(choice["box"])
+    elif kind == "shrink":
+        rel = cur.get("path") or ""
+        if not cur.get("exists") or not rel or cur.get("unreadable"):
+            raise Refused("no-cover", "the album has no cover in its folder that can be read", 409)
+        if (cur.get("size") or 0) <= MAX_BYTES:
+            raise Refused("fits", f"the cover is {cur.get('size', 0) / 1e6:.1f} MB: it fits already", 409)
+        inside(row["path"], rel)
+        out["path"] = rel
     elif kind in ("caa-release", "caa-group"):
         mbid = cur.get("mb_albumid" if kind == "caa-release" else "mb_releasegroupid") or ""
         if not UUID.fullmatch(mbid):
@@ -593,9 +603,14 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
     kind = choice["kind"]
     if kind == "clear":
         return None
-    if kind in ("local", "crop"):
+    if kind in ("local", "crop", "shrink"):
         with open(inside(folder, choice["path"]), "rb") as fh:
             data = fh.read()
+        if kind == "shrink":
+            out = prepare(data)
+            if len(out) > MAX_BYTES:
+                raise tasks.Stopped(f"re-saved, it is still {len(out) / 1e6:.1f} MB: nothing changed")
+            return out
         if kind == "crop":
             return prepare(data, choice.get("side"), choice.get("box"), choice.get("turn") or 0)
         return prepare(data, turn=choice.get("turn") or 0)
@@ -801,7 +816,7 @@ def queue_apply(conn, aid: int, choice: dict, who: str, version: int | None = No
 # an image named as the front ("front", "cover", "folder", "f", maybe numbered),
 # never a disc, back, inlay or an old cover kept in artwork/ ("cover (was ...)")
 FRONT_NAME = re.compile(r"^(front|cover|folder|f)([ ._-]*\d{1,2})?$")
-BULK_FIXES = ("no-cover", "non-square")
+BULK_FIXES = ("no-cover", "non-square", "oversize")
 BULK_MIN_PX = 300
 
 
@@ -809,11 +824,17 @@ def front_of(row) -> dict | None:
     """The rip's own front for an odd album with no cover or a non-square
     one: a square, readable image named as the front, at least BULK_MIN_PX a
     side; front before cover before folder before f, `artwork/` first, then
-    the largest. None when there is none."""
-    if row["state"] != "odd" or not set(codes(json.loads(row["problems"] or "[]"))) & set(BULK_FIXES):
+    the largest. For a square cover too big for a music server: the cover
+    itself, shrunk. None when there is neither."""
+    found = codes(json.loads(row["problems"] or "[]"))
+    if row["state"] != "odd" or not set(found) & set(BULK_FIXES):
         return None
     cands = json.loads(row["candidates"] or "[]")
     cur = cands[0] if cands else {}
+    if "oversize" in found and not {"no-cover", "non-square", "unreadable"} & set(found):
+        if cur.get("path") and cur.get("width") and cur.get("height"):
+            return {"kind": "shrink", "path": cur["path"], "width": cur["width"], "height": cur["height"]}
+        return None
     order = ("front", "cover", "folder", "f")
     hits = []
     for c in cands[1:]:
@@ -842,7 +863,8 @@ def bulk_plan(conn) -> list[dict]:
         out.append({"album_id": r["album_id"], "version": r["version"], "folder": r["path"],
                     "album": cur.get("album", ""), "albumartist": cur.get("albumartist", ""),
                     "problems": codes(json.loads(r["problems"] or "[]")), "current": cur.get("path") or "",
-                    "current_size": [cur.get("width"), cur.get("height")], "pick": pick})  # fmt: skip
+                    "current_size": [cur.get("width"), cur.get("height")],
+                    "current_mb": round((cur.get("size") or 0) / 1e6, 1), "pick": pick})  # fmt: skip
     return out
 
 
@@ -860,7 +882,7 @@ def bulk_run(conn, items: list[dict], who: str) -> dict:
                "no front picked now" if pick is None or pick["path"] != it.get("path") else "")  # fmt: skip
         if not why:
             try:
-                choice = normalise_choice(r, {"kind": "local", "path": pick["path"]})
+                choice = normalise_choice(r, {"kind": pick["kind"], "path": pick["path"]})
                 queued.append({"album_id": aid, "task": queue_apply(conn, aid, choice, who, r["version"])})
                 continue
             except Refused as e:
