@@ -24,6 +24,8 @@ dependencies = [
     "beets-filetote==1.3.7",
     # covers: sizes, crops, thumbnails (beets' embedart pulls it in too)
     "pillow==13.0.0",
+    # covers: where two scans of one sleeve overlap (beets pulls it in too)
+    "numpy==2.5.5",
 ]
 
 [project.optional-dependencies]

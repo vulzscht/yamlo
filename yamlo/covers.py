@@ -16,6 +16,9 @@ Task kinds:
                     (a crop `box`, in the image's pixels); a scan made on its
                     side is turned first (`turn`: 90, 180 or 270 degrees
                     clockwise, for a whole image or a crop);
+                  - two images joined where they overlap (`join`: a 12"
+                    sleeve scanned in two parts), then a square drawn on
+                    the joined image (yamlo.join);
                   - the Cover Art Archive's front of the release, then of the
                     release group (with `caa: true` the scan asks whether
                     they exist: one HEAD each, cached);
@@ -30,7 +33,7 @@ Task kinds:
                 before anything changes; the audio hash must not move).
                 Holds the work dir's lock.
 
-A crop reads its image and never changes it: the square is cut from the
+A crop or a join reads its images and never changes them: the square is cut from the
 bytes read, and the new cover.jpg is written beside it. (When the image is
 the current cover itself, it is kept in `artwork/` as any replaced cover is,
 byte for byte.)
@@ -79,7 +82,7 @@ LOCAL_SHOWN = 60  # images of one folder kept as candidates
 CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
 # an earlier cover kept in artwork/, and why it went (keep_old, and the scripts before it)
 SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
-CHOICES = ("local", "crop", "caa-release", "caa-group", "url", "clear", "keep")
+CHOICES = ("local", "crop", "join", "caa-release", "caa-group", "url", "clear", "keep")
 PROBLEMS = {
     "no-cover": "no cover",
     "unreadable": "not an image that can be read",
@@ -510,6 +513,20 @@ def normalise_choice(row, choice: dict) -> dict:
             if side not in ("left", "right"):
                 raise Refused("bad-choice", "side is left or right", 422)
             out["side"] = side
+    elif kind == "join":
+        paths = choice.get("paths")
+        if not isinstance(paths, list) or len(paths) != 2 or not all(isinstance(x, str) and x for x in paths):
+            raise Refused("bad-choice", "paths: the two images to join", 422)
+        if paths[0] == paths[1]:
+            raise Refused("bad-choice", "two different images are joined", 422)
+        for rel in paths:
+            inside(row["path"], rel)
+            if set_aside(rel):
+                raise Refused("set-aside", "that image was set aside as not this album's front", 409)
+        if choice.get("box") is None:
+            raise Refused("bad-box", "a join needs the square drawn on the joined image", 422)
+        out["paths"] = list(paths)
+        out["box"] = check_box(choice["box"])
     elif kind in ("caa-release", "caa-group"):
         mbid = cur.get("mb_albumid" if kind == "caa-release" else "mb_releasegroupid") or ""
         if not UUID.fullmatch(mbid):
@@ -553,9 +570,17 @@ def prepare(data: bytes, side: str | None = None, box: list[int] | None = None, 
     if side:
         im = im.crop(crop_box(im.size[0], im.size[1], side))
     elif box:
-        if box[2] > im.size[0] or box[3] > im.size[1]:
-            raise tasks.Stopped(f"the square {box} is outside the image ({im.size[0]}x{im.size[1]}): nothing changed")
-        im = im.crop(tuple(box))
+        im = cut(im, box)
+    return encode(im)
+
+
+def cut(im, box: list[int]):
+    if box[2] > im.size[0] or box[3] > im.size[1]:
+        raise tasks.Stopped(f"the square {box} is outside the image ({im.size[0]}x{im.size[1]}): nothing changed")
+    return im.crop(tuple(box))
+
+
+def encode(im) -> bytes:
     im = im.convert("RGB")
     if max(im.size) > MAX_PX:
         im.thumbnail((MAX_PX, MAX_PX))
@@ -574,6 +599,15 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
         if kind == "crop":
             return prepare(data, choice.get("side"), choice.get("box"), choice.get("turn") or 0)
         return prepare(data, turn=choice.get("turn") or 0)
+    if kind == "join":
+        from . import join  # numpy: loaded only when a join is asked for
+
+        a, b = (inside(folder, x) for x in choice["paths"])
+        try:
+            p = join.plan(a, b)
+        except join.NoJoin as e:
+            raise tasks.Stopped(f"{e}: nothing changed") from None
+        return encode(cut(join.joined(a, b, p), choice["box"]))
     if kind == "caa-release":
         return prepare(fetch(settings, f"{COVERARTARCHIVE}/release/{choice['mbid']}/front"))
     if kind == "caa-group":

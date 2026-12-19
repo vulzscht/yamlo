@@ -639,3 +639,95 @@ def test_a_big_png_renders_in_a_capped_child_and_too_big_says_so(tmp_path, monke
     os.remove(covers_web.thumb_cache(str(p), 200, "left"))
     with pytest.raises(thumbs.TooBig):
         covers_web.thumb(str(p), 200, "left")
+
+
+# --- a sleeve scanned in two parts, joined -------------------------------------------------------
+
+
+def sleeve(w=1200, h=1200, seed=1):
+    """An image with structure at every scale (smooth blobs and fine noise), as a sleeve's art has."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    big = Image.fromarray((rng.random((12, 12, 3)) * 255).astype("uint8")).resize((w, h), Image.Resampling.BICUBIC)
+    fine = Image.fromarray((rng.random((h // 8, w // 8, 3)) * 255).astype("uint8")).resize((w, h))
+    return Image.blend(big, fine, 0.3)
+
+
+def test_two_overlapping_parts_are_found_and_joined(tmp_path):
+    import numpy as np
+
+    from yamlo import join
+
+    full = sleeve()
+    # the top part, and the bottom part scanned 20 px further right: a 200 px overlap
+    full.crop((0, 0, 1200, 700)).save(tmp_path / "top.jpg", quality=95)
+    full.crop((20, 500, 1200, 1200)).save(tmp_path / "bottom.jpg", quality=95)
+    for a, b, first in (("top", "bottom", 0), ("bottom", "top", 1)):  # either order
+        p = join.plan(str(tmp_path / f"{a}.jpg"), str(tmp_path / f"{b}.jpg"))
+        assert (p["first"], p["axis"]) == (first, "y")
+        assert abs(p["at"] - 500) <= 2 and abs(p["shift"] - 20) <= 2 and p["err"] < join.DOUBTFUL
+        assert abs(p["size"][0] - 1200) <= 2 and abs(p["size"][1] - 1200) <= 2
+    out = join.joined(str(tmp_path / "bottom.jpg"), str(tmp_path / "top.jpg"), p)  # the order the plan was made in
+    assert out.size == tuple(p["size"])
+    diff = np.abs(
+        np.asarray(out.crop((40, 40, 1160, 1160)), float) - np.asarray(full.crop((40, 40, 1160, 1160)), float)
+    )
+    assert diff.mean() < 8  # the original back, the overlap blended
+    # side by side: a gatefold's left and right halves
+    full.crop((0, 0, 700, 1200)).save(tmp_path / "left.png")
+    full.crop((450, 10, 1200, 1200)).save(tmp_path / "right.png")
+    p = join.plan(str(tmp_path / "right.png"), str(tmp_path / "left.png"))
+    assert (p["first"], p["axis"]) == (1, "x") and abs(p["at"] - 450) <= 2 and abs(p["shift"] - 10) <= 2
+    # two images of different things: laid out somehow, but doubtful
+    sleeve(seed=2).crop((0, 0, 1200, 700)).save(tmp_path / "other.jpg", quality=95)
+    assert join.plan(str(tmp_path / "top.jpg"), str(tmp_path / "other.jpg"))["err"] > join.DOUBTFUL
+
+
+@needs_audio
+def test_a_join_cuts_the_square_from_the_joined_parts_and_leaves_them_alone(album):
+    s, w, folder, tracks = album
+    full = sleeve()
+    full.crop((0, 0, 1200, 700)).save(folder / "artwork" / "part 1.jpg", quality=95)
+    full.crop((0, 450, 1200, 1200)).save(folder / "artwork" / "part 2.jpg", quality=95)
+    parts = [folder / "artwork" / "part 1.jpg", folder / "artwork" / "part 2.jpg"]
+    before = [(x.read_bytes(), os.stat(x).st_mtime_ns) for x in parts]
+    apply(w, {"kind": "join", "paths": ["artwork/part 2.jpg", "artwork/part 1.jpg"], "box": [100, 100, 1100, 1100]})
+    assert [(x.read_bytes(), os.stat(x).st_mtime_ns) for x in parts] == before
+    cover = Image.open(folder / "cover.jpg")
+    assert cover.size == (1000, 1000) and len(pictures(tracks[0])) == 1
+    import numpy as np
+
+    want = np.asarray(full.crop((100, 100, 1100, 1100)), float)
+    assert np.abs(np.asarray(cover.convert("RGB"), float) - want).mean() < 8
+    # a square past the joined image's edge: stopped, nothing changed
+    data = (folder / "cover.jpg").read_bytes()
+    tid = apply(w, {"kind": "join", "paths": ["artwork/part 1.jpg", "artwork/part 2.jpg"],
+                    "box": [400, 400, 1400, 1400]}, outcome="stopped")  # fmt: skip
+    assert "outside the image" in tasks.get(w.conn, tid)["note"] and (folder / "cover.jpg").read_bytes() == data
+    for choice, rule in (({"kind": "join", "paths": ["artwork/part 1.jpg"], "box": [0, 0, 400, 400]}, "bad-choice"),
+                         ({"kind": "join", "paths": ["artwork/part 1.jpg"] * 2, "box": [0, 0, 400, 400]}, "bad-choice"),
+                         ({"kind": "join", "paths": ["artwork/part 1.jpg", "artwork/part 2.jpg"]}, "bad-box"),
+                         ({"kind": "join", "paths": ["artwork/part 1.jpg", "../x.jpg"], "box": [0, 0, 400, 400]},
+                          "outside-folder")):  # fmt: skip
+        with pytest.raises(Refused) as e:
+            covers.normalise_choice(w.conn.execute("SELECT * FROM covers WHERE album_id = 7").fetchone(), choice)
+        assert e.value.rule == rule
+
+
+def test_the_join_route_previews_the_joined_parts_with_their_full_size(library):
+    s, lib = library
+    full = sleeve()
+    full.crop((0, 0, 1200, 700)).save(lib / "One" / "artwork" / "a.jpg", quality=95)
+    full.crop((0, 500, 1200, 1200)).save(lib / "One" / "artwork" / "b.jpg", quality=95)
+    scan(s)
+    client = TestClient(create_app(s))
+    r = client.get("/api/v1/covers/1/join", params={"a": "artwork/a.jpg", "b": "artwork/b.jpg", "size": 600})
+    assert r.status_code == 200 and r.headers["x-join-doubtful"] == "0"
+    w, h = map(int, r.headers["x-full-size"].split("x"))
+    assert abs(w - 1200) <= 2 and abs(h - 1200) <= 2 and max(Image.open(io.BytesIO(r.content)).size) == 600
+    assert client.get("/api/v1/covers/1/join", params={"a": "artwork/a.jpg", "b": "artwork/a.jpg"}).status_code == 422
+    r = client.get("/api/v1/covers/1/join", params={"a": "artwork/a.jpg", "b": "../../x.jpg"})
+    assert r.json()["rule"] == "outside-folder"
+    page = client.get("/covers", params={"state": "all"})
+    assert 'data-join="artwork/a.jpg"' in page.text
