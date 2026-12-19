@@ -27,6 +27,9 @@ Task kinds:
                   - a URL the person pastes, or no cover at all (clear);
                   - the current cover itself, re-saved (`shrink`) when it is
                     too big for a music server: a JPEG as any new image is.
+                An album whose folder is not there (beets' rows point at files
+                moved away) has that one problem, `no-folder`, and no choice
+                applies to it: its library-remove is planned instead.
                 Never a search by artist and title: it hands back other
                 albums' covers.
   cover-apply   one album, one choice: the new cover.jpg is written (none for
@@ -90,6 +93,7 @@ CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
 SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
 CHOICES = ("local", "crop", "join", "shrink", "caa-release", "caa-group", "url", "clear", "keep")
 PROBLEMS = {
+    "no-folder": "the album's folder is not there: beets' rows point at files moved away",
     "no-cover": "no cover",
     "unreadable": "not an image that can be read",
     "non-square": "far from square",
@@ -222,6 +226,8 @@ def current_of(a: dict, caa: dict | None = None) -> dict:
          "mb_releasegroupid": a["mb_releasegroupid"], "artpath": a["artpath"], "path": "", "exists": False}  # fmt: skip
     if caa and caa.get("release") == a["mb_albumid"]:
         c["caa"] = caa
+    if not (a["folder"] and os.path.isdir(a["folder"])):
+        c["no_folder"] = True
     art = a["artpath"]
     if art and os.path.isfile(art):
         c["exists"] = True
@@ -234,6 +240,8 @@ def current_of(a: dict, caa: dict | None = None) -> dict:
 
 
 def problems_of(cur: dict, same: list[int]) -> list[dict]:
+    if cur.get("no_folder"):  # nothing else about the cover matters until the rows are fixed
+        return [{"code": "no-folder", "detail": "plan its removal from beets' database (no file is deleted)"}]
     out = []
     if not cur["exists"]:
         out.append({"code": "no-cover", "detail": "the file is gone" if cur["artpath"] else "none set"})
@@ -367,6 +375,8 @@ def step_local(run: tasks.Run) -> dict:
         if n % 50 == 0 and run.stopping():
             raise tasks.Interrupted()
         currents[a["id"]] = current_of(a, (known.get(a["id"]) or {}).get("caa"))
+    if albums and all(c.get("no_folder") for c in currents.values()):
+        raise tasks.Stopped("no album's folder is there: is the music share mounted?")
     same = same_images(currents)
     changed = odd = 0
     for a in albums:
@@ -405,6 +415,8 @@ def step_caa(run: tasks.Run) -> dict:
         if not cands:
             continue
         cur = cands[0]
+        if cur.get("no_folder"):
+            continue
         rid, gid = cur.get("mb_albumid") or "", cur.get("mb_releasegroupid") or ""
         if not UUID.fullmatch(rid) or (cur.get("caa") or {}).get("release") == rid:
             continue
@@ -499,6 +511,8 @@ def normalise_choice(row, choice: dict) -> dict:
     kind = (choice or {}).get("kind")
     if kind not in CHOICES:
         raise Refused("bad-choice", f"kind is one of {', '.join(CHOICES)}", 422)
+    if "no-folder" in codes(json.loads(row["problems"] or "[]")):
+        raise Refused("no-folder", "the album's folder is not there: plan its removal from beets instead", 409)
     cands = json.loads(row["candidates"] or "[]")
     cur = cands[0] if cands else {}
     out = {"kind": kind}
