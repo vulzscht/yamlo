@@ -52,7 +52,7 @@
   <p class="muted"><a href="/">yamlo</a> · odd covers first. Replace one from the album's own images (<code>artwork/</code> first), a sleeve's front panel, the Cover Art Archive (by the release, then its release group) or a URL; or clear it, or keep it. The old cover is kept in <code>artwork/</code>; the new one is embedded into every file through the guarded write. Never a search by artist and title.</p>
   {{ how([
   "Find the album with the search box, or go through the odd ones (the problem links narrow them).",
-  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
+  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square (or, ticked, a box of any shape) on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
   "The choice runs as a task: a new cover.jpg, embedded into every file. The old cover is kept in artwork/; the image you chose or cropped from is not changed.",
   "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>."]) }}
   <form method="get" class="actions">
@@ -124,8 +124,9 @@
           <canvas width="360" height="360"></canvas>
           <div class="muted" data-crop-info></div>
           <label>size <input type="range" data-crop-size min="1" max="100" value="100"></label>
+          <label title="a front that is not square: draw any box up to 2:1, drag its edges to fit"><input type="checkbox" data-crop-free> any shape, not only square</label>
           <div data-turns><button data-turn="270" title="a scan made on its side">↺ turn left</button> <button data-turn="90" title="a scan made on its side">↻ turn right</button></div>
-          <div class="muted">drag the square to move it, or draw a new one; turn a scan made on its side first. The image itself is not changed.</div>
+          <div class="muted">drag the square to move it, or draw a new one; with any shape, drag its edges to fit. Turn a scan made on its side first. The image itself is not changed.</div>
           <div><button data-crop-use>use this square</button> <button data-crop-whole hidden>use the whole image, turned</button> <button data-crop-cancel>cancel</button></div>
         </div>
       </div>
@@ -212,34 +213,41 @@
     const cv = el.querySelector("canvas"), info = el.querySelector("[data-crop-info]"), range = el.querySelector("[data-crop-size]");
     const whole = el.querySelector("[data-crop-whole]");
     const turns = el.querySelector("[data-turns]");
-    let path = "", parts = null, W = 0, H = 0, turn = 0, s = { x: 0, y: 0, n: 0 }, drag = null;
+    const free = el.querySelector("[data-crop-free]"), use = el.querySelector("[data-crop-use]"), stage = el.querySelector(".stage");
+    let path = "", parts = null, W = 0, H = 0, turn = 0, s = { x: 0, y: 0, w: 0, h: 0 }, drag = null;
     const shown = () => [img.clientWidth, img.clientHeight];
     const full = () => Math.max(W, H) / Math.max(img.clientWidth, img.clientHeight);  // full px per shown px
     const minN = () => Math.ceil(BOX_MIN / full());
+    const RATIO = {{ box_ratio }};  // the longest side over the shortest, at most, of a box of any shape
     function clamp() {
-      const [w, h] = shown();
-      s.n = Math.max(minN(), Math.min(s.n, w, h));
-      s.x = Math.max(0, Math.min(s.x, w - s.n)); s.y = Math.max(0, Math.min(s.y, h - s.n));
+      const [w, h] = shown(), lo = minN();
+      s.w = Math.max(lo, Math.min(s.w, w)); s.h = Math.max(lo, Math.min(s.h, h));
+      if (!free.checked) s.w = s.h = Math.min(s.w, s.h);
+      else { s.w = Math.min(s.w, RATIO * s.h); s.h = Math.min(s.h, RATIO * s.w); }
+      s.x = Math.max(0, Math.min(s.x, w - s.w)); s.y = Math.max(0, Math.min(s.y, h - s.h));
     }
     function box() {
       const f = full(), [w, h] = shown();
       // never past the image's own size: the shown size is rounded, so w * f can be a pixel or two over
       const [FW, FH] = turn % 180 ? [H, W] : [W, H];
       const fw = Math.min(FW, Math.floor(w * f)), fh = Math.min(FH, Math.floor(h * f));
-      const n = Math.min(Math.round(s.n * f), fw, fh);
-      const x0 = Math.min(Math.round(s.x * f), fw - n), y0 = Math.min(Math.round(s.y * f), fh - n);
-      return [x0, y0, x0 + n, y0 + n];
+      let bw = Math.min(Math.round(s.w * f), fw), bh = Math.min(Math.round(s.h * f), fh);
+      if (!free.checked) bw = bh = Math.min(bw, bh);
+      const x0 = Math.min(Math.round(s.x * f), fw - bw), y0 = Math.min(Math.round(s.y * f), fh - bh);
+      return [x0, y0, x0 + bw, y0 + bh];
     }
     function draw() {
       clamp();
-      Object.assign(sq.style, { left: s.x + "px", top: s.y + "px", width: s.n + "px", height: s.n + "px" });
+      Object.assign(sq.style, { left: s.x + "px", top: s.y + "px", width: s.w + "px", height: s.h + "px" });
       const k = img.naturalWidth / img.clientWidth, ctx = cv.getContext("2d");
       ctx.clearRect(0, 0, cv.width, cv.height);
-      ctx.drawImage(img, s.x * k, s.y * k, s.n * k, s.n * k, 0, 0, cv.width, cv.height);
+      const r = Math.min(cv.width / s.w, cv.height / s.h), dw = s.w * r, dh = s.h * r;  // the preview keeps the shape
+      ctx.drawImage(img, s.x * k, s.y * k, s.w * k, s.h * k, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
       const b = box();
       info.textContent = `${b[2] - b[0]}×${b[3] - b[1]} px from ${path}` + (turn ? `, turned ${turn}°` : "");
       const [w, h] = shown(), lo = minN(), hi = Math.min(w, h);
-      range.value = hi > lo ? Math.round(100 * (s.n - lo) / (hi - lo)) : 100;
+      range.value = hi > lo ? Math.round(100 * (Math.min(s.w, s.h) - lo) / (hi - lo)) : 100;
+      use.textContent = free.checked ? "use this box" : "use this square";
     }
     function load() {
       whole.hidden = !turn;
@@ -247,7 +255,8 @@
       img.onload = () => {
         const [sw, sh] = shown();
         // a sleeve's front is on the right; a joined front, in the middle
-        s.n = Math.min(sw, sh); s.x = parts ? (sw - s.n) / 2 : sw - s.n; s.y = parts ? (sh - s.n) / 2 : 0;
+        const n = Math.min(sw, sh);
+        s = { w: n, h: n, x: parts ? (sw - n) / 2 : sw - n, y: parts ? (sh - n) / 2 : 0 };
         draw(); el.scrollIntoView({ block: "nearest" });
       };
       if (!parts) {
@@ -272,28 +281,50 @@
     }
     el.querySelectorAll("[data-turn]").forEach((b) => b.addEventListener("click", () => { turn = (turn + +b.dataset.turn) % 360; load(); }));
     const at = (e) => { const r = img.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-    el.querySelector(".stage").addEventListener("pointerdown", (e) => {
-      const [x, y] = at(e);
-      drag = e.target === sq ? { move: true, dx: x - s.x, dy: y - s.y } : { move: false, x, y };
+    // with any shape, the box's edges (and corners) near the pointer, which a drag moves
+    function edges(x, y) {
+      if (!free.checked) return null;
+      const E = 8, inX = x > s.x - E && x < s.x + s.w + E, inY = y > s.y - E && y < s.y + s.h + E;
+      const d = { l: inY && Math.abs(x - s.x) < E, r: inY && Math.abs(x - s.x - s.w) < E,
+                  t: inX && Math.abs(y - s.y) < E, b: inX && Math.abs(y - s.y - s.h) < E };
+      return d.l || d.r || d.t || d.b ? d : null;
+    }
+    const cursorOf = (d) => !d ? "" : (d.l || d.r) && (d.t || d.b) ? ((d.l && d.t) || (d.r && d.b) ? "nwse-resize" : "nesw-resize")
+      : d.l || d.r ? "ew-resize" : "ns-resize";
+    stage.addEventListener("pointerdown", (e) => {
+      const [x, y] = at(e), d = edges(x, y);
+      drag = d ? { edges: d, start: { ...s } } : e.target === sq ? { move: true, dx: x - s.x, dy: y - s.y } : { move: false, x, y };
       e.currentTarget.setPointerCapture(e.pointerId);
     });
-    el.querySelector(".stage").addEventListener("pointermove", (e) => {
-      if (!drag) return;
+    stage.addEventListener("pointermove", (e) => {
       const [x, y] = at(e);
-      if (drag.move) { s.x = x - drag.dx; s.y = y - drag.dy; }
-      else {
+      if (!drag) { const c = cursorOf(edges(x, y)); stage.style.cursor = sq.style.cursor = c; if (!c) sq.style.cursor = ""; return; }
+      if (drag.edges) {
+        const d = drag.edges, o = drag.start;
+        let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
+        if (d.l) x0 = Math.min(x, x1 - 1);
+        if (d.r) x1 = Math.max(x, x0 + 1);
+        if (d.t) y0 = Math.min(y, y1 - 1);
+        if (d.b) y1 = Math.max(y, y0 + 1);
+        s = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      } else if (drag.move) { s.x = x - drag.dx; s.y = y - drag.dy; }
+      else if (free.checked) {
+        s = { x: Math.min(x, drag.x), y: Math.min(y, drag.y), w: Math.abs(x - drag.x), h: Math.abs(y - drag.y) };
+      } else {
         const n = Math.max(Math.abs(x - drag.x), Math.abs(y - drag.y));
-        s = { n, x: x < drag.x ? drag.x - n : drag.x, y: y < drag.y ? drag.y - n : drag.y };
+        s = { w: n, h: n, x: x < drag.x ? drag.x - n : drag.x, y: y < drag.y ? drag.y - n : drag.y };
       }
       draw();
     });
-    el.querySelector(".stage").addEventListener("pointerup", () => { drag = null; });
+    stage.addEventListener("pointerup", () => { drag = null; });
+    free.addEventListener("change", draw);
     range.addEventListener("input", () => {
-      const [w, h] = shown(), lo = minN(), hi = Math.min(w, h), cx = s.x + s.n / 2, cy = s.y + s.n / 2;
-      s.n = lo + (hi - lo) * range.value / 100; s.x = cx - s.n / 2; s.y = cy - s.n / 2; draw();
+      const [w, h] = shown(), lo = minN(), hi = Math.min(w, h), cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+      const k = (lo + (hi - lo) * range.value / 100) / Math.min(s.w, s.h);
+      s.w *= k; s.h *= k; s.x = cx - s.w / 2; s.y = cy - s.h / 2; draw();
     });
     const turnIf = () => (turn ? { turn } : {});
-    el.querySelector("[data-crop-use]").addEventListener("click", () =>
+    use.addEventListener("click", () =>
       apply(card, parts ? { kind: "join", paths: parts, box: box() } : { kind: "crop", path, box: box(), ...turnIf() }));
     whole.addEventListener("click", () => apply(card, { kind: "local", path, ...turnIf() }));
     el.querySelector("[data-crop-cancel]").addEventListener("click", () => { el.hidden = true; img.removeAttribute("src"); });

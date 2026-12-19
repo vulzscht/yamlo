@@ -219,7 +219,18 @@ def test_crop_geometry_and_the_new_image():
     with pytest.raises(tasks.Stopped, match="outside the image"):
         covers.prepare(buf.getvalue(), box=[1500, 0, 2500, 1000])
     assert covers.check_box(["0", 0, 400, 410]) == [0, 0, 400, 410]
-    for bad in ([0, 0, 100, 100], [0, 0, 800, 400], [-5, 0, 395, 400], [0, 0, 400], "x", None):
+    assert covers.check_box([0, 0, 786, 600]) == [0, 0, 786, 600]  # a front that is not square (1.31)
+    assert covers.check_box([0, 0, 800, 400]) == [0, 0, 800, 400]  # 2:1, the longest a box may be
+    for bad in (
+        [0, 0, 100, 100],
+        [0, 0, 900, 400],
+        [0, 0, 400, 900],
+        [0, 0, 1000, 299],
+        [-5, 0, 395, 400],
+        [0, 0, 400],
+        "x",
+        None,
+    ):
         with pytest.raises(Refused) as e:
             covers.check_box(bad)
         assert e.value.rule == "bad-box"
@@ -321,6 +332,11 @@ def test_a_drawn_square_is_cut_from_the_image_and_the_image_is_not_touched(album
     apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [0, 0, 400, 400], "turn": 90})
     assert (src.read_bytes(), os.stat(src).st_mtime_ns) == before
     assert json.loads(rows(w.conn)[7]["decision"])["choice"]["turn"] == 90
+    # a box of any shape: the album stays decided, not odd for the shape a person chose
+    apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [0, 100, 700, 600]})
+    assert Image.open(folder / "cover.jpg").size == (700, 500)
+    r = rows(w.conn)[7]
+    assert "non-square" in json.loads(r["decision"])["problems_at"] and r["state"] == "applied"
     # 2 px past the edge (the page's rounding): moved back inside, the size kept
     apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [302, 0, 702, 400]})
     assert Image.open(folder / "cover.jpg").size == (400, 400)

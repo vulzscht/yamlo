@@ -13,7 +13,9 @@ Task kinds:
                   - a sleeve's front panel cropped from an image about 2:1:
                     the left square past the spine, or the right square;
                     or any square a person draws on any of these images
-                    (a crop `box`, in the image's pixels); a scan made on its
+                    (a crop `box`, in the image's pixels), or a box of any
+                    shape up to 2:1 for a front that is not square (the
+                    album then stays decided, not odd for its shape); a scan made on its
                     side is turned first (`turn`: 90, 180 or 270 degrees
                     clockwise, for a whole image or a crop);
                   - two images joined where they overlap (`join`: a 12"
@@ -74,6 +76,7 @@ SQUARE = (0.8, 1.25)  # width / height of a cover
 SLEEVE = (1.8, 2.6)  # an image this wide is offered cropped to its front panel (a scan has margins)
 STRIP = 2.6  # narrower than this either way: not a front
 TURNS = (0, 90, 180, 270)  # degrees clockwise a scan made on its side is turned
+BOX_RATIO = 2.0  # a box a person draws: its longest side over its shortest, at most
 NUDGE = 4  # px a square may be past the image's edge (the page's rounding) and be moved back inside
 BOX_MIN = 300  # px a side, at least, of a square a person crops
 MAX_BYTES = 20_000_000  # a music server refuses to serve a bigger cover (Navidrome: 20 MB)
@@ -475,9 +478,10 @@ def turned(im, turn: int):
 
 
 def check_box(box) -> list[int]:
-    """A square a person drew: [x0, y0, x1, y1] in the image's pixels (as
-    shown, its EXIF orientation applied), about square, BOX_MIN a side at
-    least. Whether it fits the image is checked when the image is read."""
+    """A box a person drew: [x0, y0, x1, y1] in the image's pixels (as
+    shown, its EXIF orientation applied), BOX_MIN a side at least, square or
+    of any shape up to BOX_RATIO (a front that is not square). Whether it
+    fits the image is checked when the image is read."""
     try:
         x0, y0, x1, y1 = (int(v) for v in box)
     except (TypeError, ValueError):
@@ -485,8 +489,8 @@ def check_box(box) -> list[int]:
     w, h = x1 - x0, y1 - y0
     if min(x0, y0) < 0 or min(w, h) < BOX_MIN:
         raise Refused("bad-box", f"a square of at least {BOX_MIN} px a side, inside the image", 422)
-    if not SQUARE[0] <= w / h <= SQUARE[1]:
-        raise Refused("bad-box", "the box is far from square", 422)
+    if max(w, h) / min(w, h) > BOX_RATIO:
+        raise Refused("bad-box", f"the box is longer than {BOX_RATIO:g}:1", 422)
     return [x0, y0, x1, y1]
 
 
@@ -583,6 +587,13 @@ def prepare(data: bytes, side: str | None = None, box: list[int] | None = None, 
     elif box:
         im = cut(im, box)
     return encode(im)
+
+
+def is_square(data: bytes) -> bool:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as im:
+        return SQUARE[0] <= im.size[0] / im.size[1] <= SQUARE[1]
 
 
 def cut(im, box: list[int]):
@@ -799,6 +810,8 @@ def step_apply(run: tasks.Run) -> dict:
     seen = codes(json.loads(before["problems"] or "[]")) if before else []
     if data is None:
         seen = sorted({*seen, "no-cover"})  # a person cleared it: no cover is what was asked for
+    elif not is_square(data):
+        seen = sorted({*seen, "non-square"})  # a person chose this shape
     record(run.conn, aid, {"choice": choice, "who": who, "at": db.now(), "task": run.id, "outcome": state,
                            "result": result, "problems_at": seen}, state)  # fmt: skip
     tasks.event(run.conn, "cover applied", who, run.id, album_id=aid, kind=choice.get("kind"), state=state,
