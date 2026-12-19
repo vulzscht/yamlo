@@ -13,7 +13,9 @@ Task kinds:
                   - a sleeve's front panel cropped from an image about 2:1:
                     the left square past the spine, or the right square;
                     or any square a person draws on any of these images
-                    (a crop `box`, in the image's pixels);
+                    (a crop `box`, in the image's pixels); a scan made on its
+                    side is turned first (`turn`: 90, 180 or 270 degrees
+                    clockwise, for a whole image or a crop);
                   - the Cover Art Archive's front of the release, then of the
                     release group (with `caa: true` the scan asks whether
                     they exist: one HEAD each, cached);
@@ -66,6 +68,7 @@ log = logging.getLogger("yamlo.covers")
 SQUARE = (0.8, 1.25)  # width / height of a cover
 SLEEVE = (1.8, 2.6)  # an image this wide is offered cropped to its front panel (a scan has margins)
 STRIP = 2.6  # narrower than this either way: not a front
+TURNS = (0, 90, 180, 270)  # degrees clockwise a scan made on its side is turned
 BOX_MIN = 300  # px a side, at least, of a square a person crops
 MAX_BYTES = 20_000_000  # a music server refuses to serve a bigger cover (Navidrome: 20 MB)
 SPINE = 0.06  # of a sleeve's height, skipped left of the front panel
@@ -445,6 +448,26 @@ def check_url(url: str) -> None:
         raise Refused("url-not-public", "the URL's host is not a public address", 422)
 
 
+def turn_of(choice: dict) -> int:
+    try:
+        turn = int(choice.get("turn") or 0)
+    except (TypeError, ValueError):
+        turn = -1
+    if turn not in TURNS:
+        raise Refused("bad-turn", "turn is 0, 90, 180 or 270 (degrees clockwise)", 422)
+    return turn
+
+
+def turned(im, turn: int):
+    """The image turned `turn` degrees clockwise."""
+    from PIL import Image
+
+    if not turn:
+        return im
+    return im.transpose({90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
+                         270: Image.Transpose.ROTATE_90}[turn])  # fmt: skip
+
+
 def check_box(box) -> list[int]:
     """A square a person drew: [x0, y0, x1, y1] in the image's pixels (as
     shown, its EXIF orientation applied), about square, BOX_MIN a side at
@@ -474,9 +497,12 @@ def normalise_choice(row, choice: dict) -> dict:
         inside(row["path"], rel)
         if set_aside(rel):
             raise Refused("set-aside", "that image was set aside as not this album's front", 409)
-        if kind == "local" and rel == cur.get("path"):
+        turn = turn_of(choice)
+        if kind == "local" and rel == cur.get("path") and not turn:
             raise Refused("is-the-cover", "that image is the cover already")
         out["path"] = rel
+        if turn:
+            out["turn"] = turn
         if kind == "crop" and choice.get("box") is not None:
             out["box"] = check_box(choice["box"])
         elif kind == "crop":
@@ -505,9 +531,11 @@ def fetch(settings, url: str, follow: bool = True) -> bytes:
     return data
 
 
-def prepare(data: bytes, side: str | None = None, box: list[int] | None = None) -> bytes:
+def prepare(data: bytes, side: str | None = None, box: list[int] | None = None, turn: int = 0) -> bytes:
     """The bytes written as cover.jpg: a JPEG of at most MAX_PX a side
-    (quality QUALITY); a JPEG that fits as it is is kept byte for byte."""
+    (quality QUALITY); a JPEG that fits as it is is kept byte for byte. A
+    turn comes first (after the EXIF orientation), then the crop: a box is
+    in the turned image's pixels, as the page shows it."""
     from PIL import Image, ImageOps
 
     try:
@@ -515,12 +543,13 @@ def prepare(data: bytes, side: str | None = None, box: list[int] | None = None) 
         im.load()
     except Exception as e:  # noqa: BLE001
         raise tasks.Stopped(f"not an image that can be read ({type(e).__name__})") from None
-    turned = im.getexif().get(0x0112, 1) not in (0, 1)  # an EXIF orientation to apply
-    if (not side and not box and im.format == "JPEG" and not turned and max(im.size) <= MAX_PX
+    oriented = im.getexif().get(0x0112, 1) not in (0, 1)  # an EXIF orientation to apply
+    if (not side and not box and not turn and im.format == "JPEG" and not oriented and max(im.size) <= MAX_PX
             and len(data) <= MAX_BYTES and im.mode in ("RGB", "L")):  # fmt: skip
         return data
-    if turned:
+    if oriented:
         im = ImageOps.exif_transpose(im)
+    im = turned(im, turn)
     if side:
         im = im.crop(crop_box(im.size[0], im.size[1], side))
     elif box:
@@ -543,8 +572,8 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
         with open(inside(folder, choice["path"]), "rb") as fh:
             data = fh.read()
         if kind == "crop":
-            return prepare(data, choice.get("side"), choice.get("box"))
-        return prepare(data)
+            return prepare(data, choice.get("side"), choice.get("box"), choice.get("turn") or 0)
+        return prepare(data, turn=choice.get("turn") or 0)
     if kind == "caa-release":
         return prepare(fetch(settings, f"{COVERARTARCHIVE}/release/{choice['mbid']}/front"))
     if kind == "caa-group":

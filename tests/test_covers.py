@@ -224,6 +224,26 @@ def test_crop_geometry_and_the_new_image():
             covers.check_box(bad)
         assert e.value.rule == "bad-box"
     assert covers.SLEEVE[0] <= 3400 / 1476 <= covers.SLEEVE[1]  # a single's sleeve scanned with its margins
+    # a sleeve scanned on its side: the front (red) on top; turned clockwise the top is on the right
+    side = Image.new("RGB", (1000, 2000), (0, 0, 255))
+    side.paste((255, 0, 0), (0, 0, 1000, 1000))
+    tall = io.BytesIO()
+    side.save(tall, "PNG")
+    right, left = [1000, 0, 2000, 1000], [0, 0, 1000, 1000]
+    for turn, box, colour in ((90, right, 0), (270, left, 0), (90, left, 2)):
+        out = Image.open(io.BytesIO(covers.prepare(tall.getvalue(), box=box, turn=turn)))
+        assert out.size == (1000, 1000) and max(range(3), key=lambda i: out.getpixel((500, 500))[i]) == colour
+    assert Image.open(io.BytesIO(covers.prepare(tall.getvalue(), turn=90))).size == (2000, 1000)
+    assert Image.open(io.BytesIO(covers.prepare(small.getvalue(), turn=180))).size == (600, 600)  # re-encoded, turned
+    assert covers.prepare(small.getvalue(), turn=180) != small.getvalue()
+    assert [covers.turn_of({"turn": x}) for x in (None, 0, "90", 270)] == [0, 0, 90, 270]
+    for bad in (45, -90, 360, "x"):
+        with pytest.raises(Refused) as e:
+            covers.turn_of({"turn": bad})
+        assert e.value.rule == "bad-turn"
+    from yamlo import thumbs
+
+    assert Image.open(io.BytesIO(thumbs.render(tall.getvalue(), 200, None, 90))).size == (200, 100)
 
 
 # --- apply ---------------------------------------------------------------------------------------------
@@ -297,6 +317,10 @@ def test_a_drawn_square_is_cut_from_the_image_and_the_image_is_not_touched(album
     assert Image.open(folder / "cover.jpg").size == (400, 400)
     assert len(pictures(tracks[0])) == 1
     assert json.loads(rows(w.conn)[7]["decision"])["choice"]["box"] == [100, 50, 500, 450]
+    # a scan on its side, turned, then cropped: still only read
+    apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [0, 0, 400, 400], "turn": 90})
+    assert (src.read_bytes(), os.stat(src).st_mtime_ns) == before
+    assert json.loads(rows(w.conn)[7]["decision"])["choice"]["turn"] == 90
     # past the image's edge: stopped before anything changed
     cover = (folder / "cover.jpg").read_bytes()
     tid = apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [400, 0, 800, 400]}, outcome="stopped")
@@ -367,6 +391,12 @@ def test_the_image_route_serves_only_the_albums_folder(library, tmp_path):
     assert r.status_code == 200 and Image.open(io.BytesIO(r.content)).size == (100, 100)
     r = client.get("/api/v1/covers/2/image/cover.jpg", params={"size": 200, "crop": "left"})
     assert Image.open(io.BytesIO(r.content)).size == (200, 200)
+    # Two's cover is 1000x500: turned, it stands; a turn is a quarter, a half or three quarters
+    r = client.get("/api/v1/covers/2/image/cover.jpg", params={"size": 200, "turn": 90})
+    assert Image.open(io.BytesIO(r.content)).size == (100, 200)
+    r = client.get("/api/v1/covers/2/image/cover.jpg", params={"turn": 270})
+    assert Image.open(io.BytesIO(r.content)).size == (500, 1000)
+    assert client.get("/api/v1/covers/2/image/cover.jpg", params={"turn": 45}).json()["rule"] == "bad-turn"
     for path, rule in (("link.jpg", "outside-folder"), ("dir/private.jpg", "outside-folder"),
                        ("%2E%2E/%2E%2E/elsewhere/private.jpg", "outside-folder"),
                        ("Scans%2F..%2F..%2F..%2Felsewhere%2Fprivate.jpg", "outside-folder"),
@@ -398,6 +428,7 @@ def test_apply_api_versions_tokens_and_choices(library):
                       ({"kind": "local", "path": "../One/cover.jpg"}, "outside-folder"),
                       ({"kind": "local", "path": "cover.jpg"}, "is-the-cover"),
                       ({"kind": "crop", "path": "cover.jpg", "box": [0, 0, 50, 50]}, "bad-box"),
+                      ({"kind": "local", "path": "cover.jpg", "turn": 45}, "bad-turn"),
                       ({"kind": "caa-release"}, "no-release"), ({"kind": "search"}, "bad-choice")):  # fmt: skip
         r = client.post(url, json=bad, headers={"If-Match": str(v)})
         assert r.json().get("rule") == rule, (bad, r.text)

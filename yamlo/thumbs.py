@@ -10,7 +10,7 @@ and the page says "too big to preview", where a decode in the server
 itself would have the container killed (Kubernetes kills every process in
 a container that runs out of memory).
 
-`python -m yamlo.thumbs PATH SIZE SIDE CAP` writes the JPEG to stdout (the
+`python -m yamlo.thumbs PATH SIZE SIDE CAP TURN` writes the JPEG to stdout (the
 child's side)."""
 
 import io
@@ -32,8 +32,10 @@ def crop_box(width: int, height: int, side: str = "left") -> tuple[int, int, int
     return box(width, height, side)
 
 
-def render(path_or_data, size: int | None, side: str | None) -> bytes:
+def render(path_or_data, size: int | None, side: str | None, turn: int = 0) -> bytes:
     from PIL import Image, ImageOps
+
+    from .covers import turned
 
     src = io.BytesIO(path_or_data) if isinstance(path_or_data, bytes) else path_or_data
     with Image.open(src) as im:
@@ -41,6 +43,7 @@ def render(path_or_data, size: int | None, side: str | None) -> bytes:
         im.draft("RGB", (want, want))
         if im.getexif().get(0x0112, 1) != 1:
             im = ImageOps.exif_transpose(im)
+        im = turned(im, turn)
         if side:
             im = im.crop(crop_box(im.size[0], im.size[1], side))
         if im.mode in ("P", "1"):  # a palette resizes only by nearest neighbour
@@ -65,9 +68,9 @@ def needs_child(path: str, size: int | None) -> tuple[bool, int]:
         return im.format != "JPEG" and px > BIG_PX, px
 
 
-def in_child(path: str, size: int | None, side: str | None) -> bytes:
-    p = subprocess.run([sys.executable, "-m", "yamlo.thumbs", path, str(size or 0), side or "", str(CHILD_BYTES)],
-                       capture_output=True, timeout=CHILD_TIMEOUT)  # fmt: skip
+def in_child(path: str, size: int | None, side: str | None, turn: int = 0) -> bytes:
+    p = subprocess.run([sys.executable, "-m", "yamlo.thumbs", path, str(size or 0), side or "", str(CHILD_BYTES),
+                        str(turn)], capture_output=True, timeout=CHILD_TIMEOUT)  # fmt: skip
     if p.returncode == 3:
         raise TooBig(path)
     if p.returncode != 0 or not p.stdout:
@@ -81,8 +84,9 @@ def main(argv: list[str]) -> int:
     cap = int(argv[3]) if len(argv) > 3 else CHILD_BYTES
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     path, size, side = argv[0], int(argv[1]) or None, argv[2] or None
+    turn = int(argv[4]) if len(argv) > 4 else 0
     try:
-        data = render(path, size, side)
+        data = render(path, size, side, turn)
     except MemoryError:
         return 3
     sys.stdout.buffer.write(data)
