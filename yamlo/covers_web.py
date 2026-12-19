@@ -43,13 +43,15 @@ IMG_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options
 
 class ChoiceBody(BaseModel):
     """kind: local | crop (path in the album's folder; side left|right, or
-    box [x0, y0, x1, y1] a square in the image's pixels) | caa-release |
+    box [x0, y0, x1, y1] a square in the image's pixels; turn 90|180|270
+    degrees clockwise first, for a scan made on its side) | caa-release |
     caa-group | url (url) | clear | keep."""
 
     kind: str
     path: str | None = None
     side: str | None = None
     box: list[int] | None = None
+    turn: int | None = None
     url: str | None = None
 
 
@@ -147,15 +149,15 @@ def decoding(pixels: int):
             _budget.notify_all()
 
 
-def thumb_cache(path: str, size: int | None, side: str | None) -> str:
+def thumb_cache(path: str, size: int | None, side: str | None, turn: int = 0) -> str:
     st = os.stat(path)
-    raw = f"{path}\0{st.st_size}\0{st.st_mtime_ns}\0{size}\0{side}"
+    raw = f"{path}\0{st.st_size}\0{st.st_mtime_ns}\0{size}\0{side}" + (f"\0{turn}" if turn else "")
     d = os.path.join(tempfile.gettempdir(), "yamlo-thumbs")
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, hashlib.sha1(raw.encode("utf-8", "surrogateescape")).hexdigest() + ".jpg")
 
 
-def thumb(data_or_path, size: int | None, side: str | None) -> bytes:
+def thumb(data_or_path, size: int | None, side: str | None, turn: int = 0) -> bytes:
     """A JPEG thumbnail (thumbs.render), from the cache when it is there; a
     big non-JPEG is rendered in a capped child (thumbs.TooBig when it does
     not fit)."""
@@ -165,14 +167,14 @@ def thumb(data_or_path, size: int | None, side: str | None) -> bytes:
         with Image.open(io.BytesIO(data_or_path) if isinstance(data_or_path, bytes) else data_or_path) as im:
             px = im.size[0] * im.size[1]
         with decoding(px):
-            return thumbs.render(data_or_path, size, side)
-    cached = thumb_cache(data_or_path, size, side)
+            return thumbs.render(data_or_path, size, side, turn)
+    cached = thumb_cache(data_or_path, size, side, turn)
     if os.path.exists(cached):
         with open(cached, "rb") as fh:
             return fh.read()
     child, px = thumbs.needs_child(data_or_path, size)
     with decoding(px):
-        data = (thumbs.in_child if child else thumbs.render)(data_or_path, size, side)
+        data = (thumbs.in_child if child else thumbs.render)(data_or_path, size, side, turn)
     tmp = f"{cached}.{os.getpid()}.{threading.get_ident()}.part"
     with open(tmp, "wb") as fh:
         fh.write(data)
@@ -345,8 +347,9 @@ def register(app: FastAPI, settings, status, who) -> None:
             c.close()
 
     @app.get("/api/v1/covers/{album_id}/image/{path:path}")
-    def api_image(album_id: int, path: str, size: int | None = None, crop: str | None = None):
-        """An image under the album's folder; nothing outside it."""
+    def api_image(album_id: int, path: str, size: int | None = None, crop: str | None = None, turn: int = 0):
+        """An image under the album's folder; nothing outside it. turn: degrees
+        clockwise (a scan made on its side), before any crop."""
         c = conn()
         try:
             folder = row_of(c, album_id)["path"]
@@ -355,12 +358,13 @@ def register(app: FastAPI, settings, status, who) -> None:
         target = covers.inside(folder, path)
         if crop not in (None, "left", "right"):
             raise Refused("bad-crop", "crop is left or right", 422)
-        if size is None and crop is None:
+        turn = covers.turn_of({"turn": turn})
+        if size is None and crop is None and not turn:
             if ext_of(target) not in IMAGE_TYPES:
                 raise Refused("not-an-image", "only image files are served", 403)
             return FileResponse(target, media_type=IMAGE_TYPES[ext_of(target)], headers=IMG_HEADERS)
         try:
-            data = thumb(target, min(max(size, 64), 1200) if size else None, crop)
+            data = thumb(target, min(max(size, 64), 1200) if size else None, crop, turn)
         except thumbs.TooBig:
             raise Refused("too-big", "the image is too big to preview here; open it full size", 413) from None
         except Exception:  # noqa: BLE001 -- an image Pillow cannot read

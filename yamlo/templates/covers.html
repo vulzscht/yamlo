@@ -48,7 +48,7 @@
   <p class="muted"><a href="/">yamlo</a> · odd covers first. Replace one from the album's own images (<code>artwork/</code> first), a sleeve's front panel, the Cover Art Archive (by the release, then its release group) or a URL; or clear it, or keep it. The old cover is kept in <code>artwork/</code>; the new one is embedded into every file through the guarded write. Never a search by artist and title.</p>
   {{ how([
   "Find the album with the search box, or go through the odd ones (the problem links narrow them).",
-  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square on any image, or paste a URL. Or <b>keep the current one</b>, or <b>clear the cover</b>.",
+  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square on any image (<b>↺ / ↻</b> turn a scan made on its side first), or paste a URL. Or <b>keep the current one</b>, or <b>clear the cover</b>.",
   "The choice runs as a task: a new cover.jpg, embedded into every file. The old cover is kept in artwork/; the image you chose or cropped from is not changed.",
   "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>."]) }}
   <form method="get" class="actions">
@@ -119,8 +119,9 @@
           <canvas width="360" height="360"></canvas>
           <div class="muted" data-crop-info></div>
           <label>size <input type="range" data-crop-size min="1" max="100" value="100"></label>
-          <div class="muted">drag the square to move it, or draw a new one; the image itself is not changed</div>
-          <div><button data-crop-use>use this square</button> <button data-crop-cancel>cancel</button></div>
+          <div><button data-turn="270" title="a scan made on its side">↺ turn left</button> <button data-turn="90" title="a scan made on its side">↻ turn right</button></div>
+          <div class="muted">drag the square to move it, or draw a new one; turn a scan made on its side first. The image itself is not changed.</div>
+          <div><button data-crop-use>use this square</button> <button data-crop-whole hidden>use the whole image, turned</button> <button data-crop-cancel>cancel</button></div>
         </div>
       </div>
       <div class="actions">
@@ -171,7 +172,8 @@
   function cropper(card) {
     const el = card.querySelector(".cropper"), img = el.querySelector("img"), sq = el.querySelector(".sq");
     const cv = el.querySelector("canvas"), info = el.querySelector("[data-crop-info]"), range = el.querySelector("[data-crop-size]");
-    let path = "", W = 0, H = 0, s = { x: 0, y: 0, n: 0 }, drag = null;
+    const whole = el.querySelector("[data-crop-whole]");
+    let path = "", W = 0, H = 0, turn = 0, s = { x: 0, y: 0, n: 0 }, drag = null;
     const shown = () => [img.clientWidth, img.clientHeight];
     const full = () => Math.max(W, H) / Math.max(img.clientWidth, img.clientHeight);  // full px per shown px
     const minN = () => Math.ceil(BOX_MIN / full());
@@ -194,19 +196,22 @@
       ctx.clearRect(0, 0, cv.width, cv.height);
       ctx.drawImage(img, s.x * k, s.y * k, s.n * k, s.n * k, 0, 0, cv.width, cv.height);
       const b = box();
-      info.textContent = `${b[2] - b[0]}×${b[3] - b[1]} px from ${path}`;
+      info.textContent = `${b[2] - b[0]}×${b[3] - b[1]} px from ${path}` + (turn ? `, turned ${turn}°` : "");
       const [w, h] = shown(), lo = minN(), hi = Math.min(w, h);
       range.value = hi > lo ? Math.round(100 * (s.n - lo) / (hi - lo)) : 100;
     }
-    function open(p, w, h) {
-      path = p; W = w; H = h; el.hidden = false;
+    function load() {
+      whole.hidden = !turn;
       img.onload = () => {
         const [sw, sh] = shown();
         s.n = Math.min(sw, sh); s.x = sw - s.n; s.y = 0;  // a sleeve's front is on the right
         draw(); el.scrollIntoView({ block: "nearest" });
       };
-      img.src = `/api/v1/covers/${card.dataset.id}/image/${encodeURIComponent(p).replace(/%2F/g, "/")}?size=1000`;
+      img.src = `/api/v1/covers/${card.dataset.id}/image/${encodeURIComponent(path).replace(/%2F/g, "/")}?size=1000` +
+        (turn ? `&turn=${turn}` : "");
     }
+    function open(p, w, h) { path = p; W = w; H = h; turn = 0; el.hidden = false; load(); }
+    el.querySelectorAll("[data-turn]").forEach((b) => b.addEventListener("click", () => { turn = (turn + +b.dataset.turn) % 360; load(); }));
     const at = (e) => { const r = img.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     el.querySelector(".stage").addEventListener("pointerdown", (e) => {
       const [x, y] = at(e);
@@ -228,7 +233,9 @@
       const [w, h] = shown(), lo = minN(), hi = Math.min(w, h), cx = s.x + s.n / 2, cy = s.y + s.n / 2;
       s.n = lo + (hi - lo) * range.value / 100; s.x = cx - s.n / 2; s.y = cy - s.n / 2; draw();
     });
-    el.querySelector("[data-crop-use]").addEventListener("click", () => apply(card, { kind: "crop", path, box: box() }));
+    const turnIf = () => (turn ? { turn } : {});
+    el.querySelector("[data-crop-use]").addEventListener("click", () => apply(card, { kind: "crop", path, box: box(), ...turnIf() }));
+    whole.addEventListener("click", () => apply(card, { kind: "local", path, ...turnIf() }));
     el.querySelector("[data-crop-cancel]").addEventListener("click", () => { el.hidden = true; img.removeAttribute("src"); });
     return open;
   }
