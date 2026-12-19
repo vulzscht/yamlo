@@ -321,6 +321,9 @@ def test_a_drawn_square_is_cut_from_the_image_and_the_image_is_not_touched(album
     apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [0, 0, 400, 400], "turn": 90})
     assert (src.read_bytes(), os.stat(src).st_mtime_ns) == before
     assert json.loads(rows(w.conn)[7]["decision"])["choice"]["turn"] == 90
+    # 2 px past the edge (the page's rounding): moved back inside, the size kept
+    apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [302, 0, 702, 400]})
+    assert Image.open(folder / "cover.jpg").size == (400, 400)
     # past the image's edge: stopped before anything changed
     cover = (folder / "cover.jpg").read_bytes()
     tid = apply(w, {"kind": "crop", "path": "artwork/inlay.png", "box": [400, 0, 800, 400]}, outcome="stopped")

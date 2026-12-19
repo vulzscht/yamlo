@@ -74,6 +74,7 @@ SQUARE = (0.8, 1.25)  # width / height of a cover
 SLEEVE = (1.8, 2.6)  # an image this wide is offered cropped to its front panel (a scan has margins)
 STRIP = 2.6  # narrower than this either way: not a front
 TURNS = (0, 90, 180, 270)  # degrees clockwise a scan made on its side is turned
+NUDGE = 4  # px a square may be past the image's edge (the page's rounding) and be moved back inside
 BOX_MIN = 300  # px a side, at least, of a square a person crops
 MAX_BYTES = 20_000_000  # a music server refuses to serve a bigger cover (Navidrome: 20 MB)
 SPINE = 0.06  # of a sleeve's height, skipped left of the front panel
@@ -585,8 +586,16 @@ def prepare(data: bytes, side: str | None = None, box: list[int] | None = None, 
 
 
 def cut(im, box: list[int]):
-    if box[2] > im.size[0] or box[3] > im.size[1]:
-        raise tasks.Stopped(f"the square {box} is outside the image ({im.size[0]}x{im.size[1]}): nothing changed")
+    """The square cut from the image. One a few pixels past the right or
+    bottom edge (the page's rounding) is moved back inside, its size kept;
+    one further out stops the apply."""
+    w, h = im.size
+    over_x, over_y = box[2] - w, box[3] - h
+    if 0 < max(over_x, over_y) <= NUDGE and box[2] - box[0] <= w and box[3] - box[1] <= h:
+        dx, dy = max(0, over_x), max(0, over_y)
+        box = [box[0] - dx, box[1] - dy, box[2] - dx, box[3] - dy]
+    if box[2] > w or box[3] > h:
+        raise tasks.Stopped(f"the square {box} is outside the image ({w}x{h}): nothing changed")
     return im.crop(tuple(box))
 
 

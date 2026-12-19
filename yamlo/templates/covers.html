@@ -223,7 +223,9 @@
     }
     function box() {
       const f = full(), [w, h] = shown();
-      const fw = Math.floor(w * f), fh = Math.floor(h * f);
+      // never past the image's own size: the shown size is rounded, so w * f can be a pixel or two over
+      const [FW, FH] = turn % 180 ? [H, W] : [W, H];
+      const fw = Math.min(FW, Math.floor(w * f)), fh = Math.min(FH, Math.floor(h * f));
       const n = Math.min(Math.round(s.n * f), fw, fh);
       const x0 = Math.min(Math.round(s.x * f), fw - n), y0 = Math.min(Math.round(s.y * f), fh - n);
       return [x0, y0, x0 + n, y0 + n];
