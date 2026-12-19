@@ -249,7 +249,8 @@ def register(app: FastAPI, settings, status, who) -> None:
         pages = max(1, -(-data["total"] // PAGE))
         ctx = {"d": data, "state": state, "problem": problem, "q": q, "page": min(page, pages), "pages": pages,
                "states": STATES, "problem_names": covers.PROBLEMS, "who": who(request), "busy": busy,
-               "box_min": covers.BOX_MIN, "max_px": covers.MAX_PX, "scan": dict(scan) if scan else None}  # fmt: skip
+               "box_min": covers.BOX_MIN, "box_ratio": covers.BOX_RATIO, "max_px": covers.MAX_PX,
+               "scan": dict(scan) if scan else None}  # fmt: skip
         return TEMPLATES.TemplateResponse(request, "covers.html", ctx)
 
     @app.get("/api/v1/covers")
