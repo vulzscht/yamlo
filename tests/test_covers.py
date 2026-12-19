@@ -548,6 +548,29 @@ def test_beets_relative_paths_are_read_under_the_library(tmp_path):
     assert [c["path"] for c in r["candidates"] if c["kind"] == "local"] == ["artwork/front.png"]
 
 
+def test_an_album_whose_folder_is_not_there_says_so_and_takes_no_choice(library):
+    # beets' rows still point at a folder that was moved away: that is the one
+    # problem, no choice applies, and the page offers the rows' removal instead
+    s, lib = library
+    shutil.rmtree(lib / "Two")
+    w = scan(s, caa=False)
+    r = rows(w.conn)
+    assert list(r[2]["problems"]) == ["no-folder"] and r[2]["state"] == "odd"
+    assert r[2]["path"] == str(lib / "Two")
+    assert covers.front_of(w.conn.execute("SELECT * FROM covers WHERE album_id = 2").fetchone()) is None
+    client = TestClient(create_app(s))
+    v = client.get("/api/v1/covers/2").json()["version"]
+    res = client.post("/api/v1/covers/2/apply", json={"kind": "clear"}, headers={"If-Match": str(v)})
+    assert (res.status_code, res.json()["rule"]) == (409, "no-folder")
+    page = client.get("/covers?q=2").text
+    assert f'data-forget="{lib / "Two"}"' in page
+    # every folder gone at once is a share not mounted: the scan stops, the rows stay as they were
+    shutil.rmtree(lib)
+    tasks.enqueue(w.conn, covers.SCAN, {}, who="alice")
+    assert w.run_once() == "stopped"
+    assert rows(w.conn)[1]["problems"].keys() == r[1]["problems"].keys()
+
+
 # --- the bulk fix ----------------------------------------------------------------------------------
 
 

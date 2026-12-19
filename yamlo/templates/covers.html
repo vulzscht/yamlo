@@ -54,7 +54,8 @@
   "Find the album with the search box, or go through the odd ones (the problem links narrow them).",
   "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square (or, ticked, a box of any shape) on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
   "The choice runs as a task: a new cover.jpg, embedded into every file. The old cover is kept in artwork/; the image you chose or cropped from is not changed.",
-  "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>."]) }}
+  "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>.",
+  "An album marked <b>no-folder</b> points at files that were moved away: <b>plan the removal from beets…</b>, then run it on <a href='/deletes'>/deletes</a>."]) }}
   <form method="get" class="actions">
     <input type="search" name="q" value="{{ q }}" placeholder="artist, album, folder or album id" autofocus>
     <button type="submit">find</button>
@@ -88,6 +89,13 @@
       {% if r.decision.choice %}
         <div class="muted" style="font-size: 12px">last: {{ r.decision.choice.kind }}{% if r.decision.who %} by {{ r.decision.who }}{% endif %} {{ r.decision.at }} · {{ r.decision.outcome or '' }}{% if r.decision.note %} <span class="bad">{{ r.decision.note }}</span>{% endif %}{% if r.decision.result and r.decision.result.refused %} <span class="bad">refused: {{ r.decision.result.refused|length }} files</span>{% endif %}</div>
       {% endif %}
+      {% if 'no-folder' in r.problems|map(attribute='code')|list %}
+      <div class="result" data-result aria-live="polite"></div>
+      <div class="actions">
+        <span class="muted">No cover can be set: the folder above is not there. Remove the album from beets' database (its rows only, no file is deleted); the next scan then shows it gone.</span>
+        <button data-forget="{{ r.path }}">plan the removal from beets…</button>
+      </div>
+      {% else %}
       <div class="tiles">
         <div class="tile current">
           <div class="img">{% if cur.path %}<img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ cur.path|urlencode }}?size=360" alt="">{% else %}<span class="muted">no cover</span>{% endif %}</div>
@@ -137,6 +145,7 @@
         <button data-choice='{"kind": "keep"}'>keep the current one</button>
         <button class="danger" data-choice='{"kind": "clear"}' data-confirm="1">clear the cover</button>
       </div>
+      {% endif %}
     </div>
   {% else %}
     <p class="muted">Nothing here{% if q %} for “{{ q }}”{% endif %}{% if not d.counts %}: scan the library first{% endif %}.</p>
@@ -201,9 +210,19 @@
   document.querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button[data-choice]").forEach((b) => b.addEventListener("click", () => apply(card, JSON.parse(b.dataset.choice))));
     const url = card.querySelector("[data-url]");
-    card.querySelector("[data-url-apply]").addEventListener("click", () => {
+    card.querySelector("[data-url-apply]")?.addEventListener("click", () => {
       if (!url.value.trim()) { sayIn(card, "paste an image URL first", "bad"); return; }
       apply(card, { kind: "url", url: url.value.trim() });
+    });
+    // an album whose folder is not there: its library-remove is planned; a person runs it on /deletes
+    card.querySelector("[data-forget]")?.addEventListener("click", async (ev) => {
+      const b = ev.currentTarget;
+      if (card.classList.contains("busy")) return;
+      card.classList.add("busy");
+      try {
+        const j = await post("/api/v1/deletes/plan", { kind: "library-remove", target: b.dataset.forget });
+        sayIn(card, `task ${j.task} plans it; run the removal on /deletes when it is planned.`, "ok");
+      } catch (e) { card.classList.remove("busy"); sayIn(card, String(e.message || e), "bad"); }
     });
   });
   const BOX_MIN = {{ box_min }};
