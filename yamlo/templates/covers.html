@@ -34,8 +34,11 @@
     #msg { min-height: 1.5em; }
     [hidden] { display: none !important; }  /* a hidden crop editor stays hidden whatever its display */
     .cropper { margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
-    .cropper .stage { position: relative; display: inline-block; user-select: none; touch-action: none; cursor: crosshair; line-height: 0; }
+    .cropper .stage { position: relative; display: inline-block; user-select: none; touch-action: none; cursor: crosshair; line-height: 0; overflow: hidden; }  /* the shade stays on the image */
     .cropper .stage img { max-width: min(760px, 92vw); max-height: 560px; display: block; }
+    .result { margin-top: 8px; font-weight: bold; }
+    .result:empty { display: none; }
+    .card.busy button { pointer-events: none; opacity: .5; }
     .cropper .sq { position: absolute; border: 2px solid #fff; outline: 1px solid #000; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45); cursor: move; }
     .cropper canvas { width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 4px; }
     .cropper .side { font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -124,6 +127,7 @@
           <div><button data-crop-use>use this square</button> <button data-crop-whole hidden>use the whole image, turned</button> <button data-crop-cancel>cancel</button></div>
         </div>
       </div>
+      <div class="result" data-result aria-live="polite"></div>
       <div class="actions">
         <input type="url" placeholder="an image URL" data-url>
         <button data-url-apply>use the URL</button>
@@ -148,22 +152,53 @@
     if (version !== undefined) headers["If-Match"] = version;
     const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.detail || r.status);
+    if (!r.ok) throw Object.assign(new Error(j.detail || r.status), { rule: j.rule });
     return j;
+  }
+  // what a card's action did, said in the card itself, under its images
+  function sayIn(card, text, cls) {
+    const el = card.querySelector("[data-result]");
+    el.textContent = text; el.className = `result ${cls || "muted"}`;
+    el.scrollIntoView({ block: "nearest" });
+  }
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function follow(card, id, kind) {
+    for (;;) {
+      await pause(2000);
+      let t;
+      try { const r = await fetch(`/api/v1/tasks/${id}`); if (!r.ok) continue; t = await r.json(); } catch (e) { continue; }
+      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (${kind}) ${t.state}…`); continue; }
+      card.classList.remove("busy");
+      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad"); return; }
+      sayIn(card, kind === "clear" ? `task ${id} done: the cover is cleared.` :
+        `task ${id} done: the new cover is in place and embedded. Reload the page for the album's new state.`, "ok");
+      const box = card.querySelector(".tile.current .img");
+      if (box && kind !== "clear") box.innerHTML = `<img src="/api/v1/covers/${card.dataset.id}/image/cover.jpg?size=360&v=${id}" alt="">`;
+      return;
+    }
   }
   async function apply(card, choice) {
     if (choice.kind === "clear" && !confirm("Clear the cover? The old one is kept in artwork/; the files lose their embedded cover.")) return;
+    if (card.classList.contains("busy")) return;
+    card.classList.add("busy");
     try {
       const j = await post(`/api/v1/covers/${card.dataset.id}/apply`, choice, card.dataset.version);
-      say(j.task ? `task ${j.task} queued: album ${card.dataset.id}, ${choice.kind}` : `album ${card.dataset.id}: kept`, "ok");
       if (j.version) card.dataset.version = j.version;
-    } catch (e) { say(String(e.message || e), "bad"); }
+      if (!j.task) { card.classList.remove("busy"); sayIn(card, "kept as it is.", "ok"); return; }
+      card.querySelector(".cropper").hidden = true;
+      sayIn(card, `task ${j.task} (${choice.kind}) queued…`);
+      follow(card, j.task, choice.kind);
+    } catch (e) {
+      card.classList.remove("busy");
+      sayIn(card, e.rule === "version-changed" ? "this album changed since the page was loaded (a task ran on it): reload the page."
+        : String(e.message || e), "bad");
+    }
   }
   document.querySelectorAll(".card").forEach((card) => {
     card.querySelectorAll("button[data-choice]").forEach((b) => b.addEventListener("click", () => apply(card, JSON.parse(b.dataset.choice))));
     const url = card.querySelector("[data-url]");
     card.querySelector("[data-url-apply]").addEventListener("click", () => {
-      if (!url.value.trim()) { say("paste an image URL first", "bad"); return; }
+      if (!url.value.trim()) { sayIn(card, "paste an image URL first", "bad"); return; }
       apply(card, { kind: "url", url: url.value.trim() });
     });
   });

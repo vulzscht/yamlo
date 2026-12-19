@@ -408,6 +408,7 @@ def test_the_image_route_serves_only_the_albums_folder(library, tmp_path):
     # a crop button on an image big enough for a square, none on a smaller one
     assert 'data-crop="artwork/front.png"' in page.text and 'data-crop="artwork/disc-edge.jpg"' not in page.text
     assert '<div class="cropper" hidden>' in page.text and "[hidden] { display: none !important; }" in page.text
+    assert "data-result" in page.text and "overflow: hidden; }  /* the shade stays on the image */" in page.text
 
 
 def test_apply_api_versions_tokens_and_choices(library):
