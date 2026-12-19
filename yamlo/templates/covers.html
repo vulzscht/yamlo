@@ -156,11 +156,12 @@
     if (!r.ok) throw Object.assign(new Error(j.detail || r.status), { rule: j.rule });
     return j;
   }
-  // what a card's action did, said in the card itself, under its images
-  function sayIn(card, text, cls) {
+  // what a card's action did, said in the card itself, under its images; a task's later
+  // states (quiet) do not move the page: the person may be working on another card by then
+  function sayIn(card, text, cls, quiet) {
     const el = card.querySelector("[data-result]");
     el.textContent = text; el.className = `result ${cls || "muted"}`;
-    el.scrollIntoView({ block: "nearest" });
+    if (!quiet) el.scrollIntoView({ block: "nearest" });
   }
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   async function follow(card, id, kind) {
@@ -168,11 +169,11 @@
       await pause(2000);
       let t;
       try { const r = await fetch(`/api/v1/tasks/${id}`); if (!r.ok) continue; t = await r.json(); } catch (e) { continue; }
-      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (${kind}) ${t.state}…`); continue; }
+      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (${kind}) ${t.state}…`, "muted", true); continue; }
       card.classList.remove("busy");
-      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad"); return; }
+      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
       sayIn(card, kind === "clear" ? `task ${id} done: the cover is cleared.` :
-        `task ${id} done: the new cover is in place and embedded. Reload the page for the album's new state.`, "ok");
+        `task ${id} done: the new cover is in place and embedded. Reload the page for the album's new state.`, "ok", true);
       const box = card.querySelector(".tile.current .img");
       if (box && kind !== "clear") box.innerHTML = `<img src="/api/v1/covers/${card.dataset.id}/image/cover.jpg?size=360&v=${id}" alt="">`;
       return;
