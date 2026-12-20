@@ -52,7 +52,7 @@
   <p class="muted"><a href="/">yamlo</a> · odd covers first. Replace one from the album's own images (<code>artwork/</code> first), a sleeve's front panel, the Cover Art Archive (by the release, then its release group) or a URL; or clear it, or keep it. The old cover is kept in <code>artwork/</code>; the new one is embedded into every file through the guarded write. Never a search by artist and title.</p>
   {{ how([
   "Find the album with the search box, or go through the odd ones (the problem links narrow them).",
-  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square (or, ticked, a box of any shape) on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. With nothing good here, <b>look it up elsewhere</b>: Discogs, iTunes and Deezer by the album's ids (never its title); what they have shows as more choices after a reload. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
+  "Choose the new cover: <b>use this</b> on one of the album's images or a Cover Art Archive front, <b>use this crop</b> for a sleeve's front panel, <b>crop…</b> to draw a square (or, ticked, a box of any shape) on any image (<b>↺ / ↻</b> turn a scan made on its side first), <b>join…</b> on two images of a sleeve scanned in parts (they are joined where they overlap, then you draw the square), or paste a URL. With nothing good here, <b>look it up elsewhere</b>: Discogs, iTunes and Deezer by the album's ids (never its title); what they find shows here as more choices. Or <b>keep the current one</b>, <b>shrink it</b> when it is too big (oversize), or <b>clear the cover</b>.",
   "The choice runs as a task: a new cover.jpg, embedded into every file. The old cover is kept in artwork/; the image you chose or cropped from is not changed.",
   "After folders change, <b>scan the library</b> refreshes the list and the choices. For many albums at once, use the <a href='/covers/bulk'>bulk fix</a>.",
   "An album marked <b>no-folder</b> points at files that were moved away: <b>plan the removal from beets…</b>, then run it on <a href='/deletes'>/deletes</a>."]) }}
@@ -99,7 +99,7 @@
       {% else %}
       <div class="tiles">
         <div class="tile current">
-          <div class="img">{% if cur.path %}<img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ cur.path|urlencode }}?size=360" alt="">{% else %}<span class="muted">no cover</span>{% endif %}</div>
+          <div class="img">{% if cur.path %}<img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ cur.path|urlencode }}?size=360&v={{ r.version }}" alt="">{% else %}<span class="muted">no cover</span>{% endif %}</div>
           <div><b>current</b>{% if cur.exists %} · {{ cur.width or '?' }}×{{ cur.height or '?' }} · {{ '%.1f'|format(cur.size / 1e6) }} MB{% endif %}</div>
           {% if cur.path %}<div class="name muted">{{ cur.path }}</div>{% endif %}
           {% if cur.path and not cur.unreadable and 'oversize' in r.problems|map(attribute='code')|list %}<button data-choice='{"kind": "shrink"}' title="re-saved as a JPEG of at most {{ max_px }} px; the original is kept in artwork/">shrink it</button>{% endif %}
@@ -108,13 +108,13 @@
         {% for c in r.candidates %}
           <div class="tile">
             {% if c.kind == 'local' %}
-              <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ c.path|urlencode }}?size=360" alt=""></div>
+              <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ c.path|urlencode }}?size=360&v={{ r.version }}" alt=""></div>
               <div>{{ c.width or '?' }}×{{ c.height or '?' }} · {{ '%.1f'|format(c.size / 1e6) }} MB</div>
               <div class="name muted">{{ c.path }}</div>
               {% if c.flag %}<div class="warn">{{ c.flag }}</div>{% endif %}
               {% if c.unreadable %}<div class="bad">cannot be read</div>{% else %}<button data-choice='{{ {"kind": "local", "path": c.path}|tojson|forceescape }}'>use this</button>{% endif %}{% if not c.unreadable and (c.width or 0) >= box_min and (c.height or 0) >= box_min %} <button data-crop="{{ c.path }}" data-w="{{ c.width }}" data-h="{{ c.height }}">crop…</button> <button data-join="{{ c.path }}" title="a sleeve scanned in two parts: press it here and on the other part">join…</button>{% endif %}
             {% elif c.kind == 'crop' %}
-              <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ c.path|urlencode }}?size=360&crop={{ c.side }}" alt=""></div>
+              <div class="img"><img loading="lazy" src="/api/v1/covers/{{ r.album_id }}/image/{{ c.path|urlencode }}?size=360&crop={{ c.side }}&v={{ r.version }}" alt=""></div>
               <div>front panel, {{ c.side }} · {{ c.width }}×{{ c.height }}</div>
               <div class="name muted">{{ c.path }}</div>
               <button data-choice='{{ {"kind": "crop", "path": c.path, "side": c.side}|tojson|forceescape }}'>use this crop</button>
@@ -183,33 +183,54 @@
     if (!quiet) el.scrollIntoView({ block: "nearest" });
   }
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function follow(card, id, kind) {
+  // a task followed until it ends: its state said by say(), its end returned
+  async function until(id, say, every = 2000) {
     for (;;) {
-      await pause(2000);
+      await pause(every);
       let t;
       try { const r = await fetch(`/api/v1/tasks/${id}`); if (!r.ok) continue; t = await r.json(); } catch (e) { continue; }
-      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (${kind}) ${t.state}…`, "muted", true); continue; }
-      card.classList.remove("busy");
-      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
-      sayIn(card, kind === "clear" ? `task ${id} done: the cover is cleared.` :
-        `task ${id} done: the new cover is in place and embedded. Reload the page for the album's new state.`, "ok", true);
-      const box = card.querySelector(".tile.current .img");
-      if (box && kind !== "clear") box.innerHTML = `<img src="/api/v1/covers/${card.dataset.id}/image/cover.jpg?size=360&v=${id}" alt="">`;
-      return;
+      if (t.state !== "queued" && t.state !== "running") return t;
+      say(t.state);
     }
   }
-  async function followLookup(card, id) {
-    for (;;) {
-      await pause(2000);
-      let t;
-      try { const r = await fetch(`/api/v1/tasks/${id}`); if (!r.ok) continue; t = await r.json(); } catch (e) { continue; }
-      if (t.state === "queued" || t.state === "running") { sayIn(card, `task ${id} (lookup) ${t.state}…`, "muted", true); continue; }
-      card.classList.remove("busy");
-      if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
-      const res = ((t.steps || []).find((s) => s.step === "lookup") || {}).result || {};
-      sayIn(card, res.found ? `task ${id} done: found something. Reload the page to see it.` : `task ${id} done: nothing found by the album's ids.`, res.found ? "ok" : "muted", true);
+  // a card the person is working in (a crop open, a URL typed, a part picked to join) is not drawn again under them
+  function inUse(card) {
+    const cr = card.querySelector(".cropper");
+    return (cr && !cr.hidden) || !!card.querySelector("[data-url]")?.value.trim() || !!card.querySelector(".tile.picked");
+  }
+  function swap(card, fresh) { card.replaceWith(fresh); wire(fresh); return fresh; }
+  // the card drawn again from the server, in place: the album's new state, version and choices (what a
+  // lookup found); while the person works in it, a button does it when they are done
+  async function redraw(card, text, cls, force) {
+    if (!card.isConnected) card = document.querySelector(`.card[data-id="${card.dataset.id}"]`) || card;  // drawn again meanwhile
+    if (!force && inUse(card)) {
+      sayIn(card, `${text} `, cls, true);
+      const b = document.createElement("button");
+      b.textContent = "show it"; b.addEventListener("click", () => redraw(card, text, cls, true));
+      card.querySelector("[data-result]").append(b);
       return;
     }
+    try {
+      const r = await fetch(`/covers?q=${card.dataset.id}`);
+      if (!r.ok) throw new Error(r.status);
+      const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+      const fresh = doc.querySelector(`.card[data-id="${card.dataset.id}"]`);
+      if (!fresh) throw new Error("not found");
+      sayIn(swap(card, fresh), text, cls, true);
+    } catch (e) { sayIn(card, `${text} Reload the page to see it.`, cls, true); }
+  }
+  async function follow(card, id, kind) {
+    const t = await until(id, (st) => sayIn(card, `task ${id} (${kind}) ${st}…`, "muted", true));
+    card.classList.remove("busy");
+    if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
+    redraw(card, kind === "clear" ? `task ${id} done: the cover is cleared.` : `task ${id} done: the new cover is in place and embedded.`, "ok");
+  }
+  async function followLookup(card, id) {
+    const t = await until(id, (st) => sayIn(card, `task ${id} (lookup) ${st}…`, "muted", true));
+    card.classList.remove("busy");
+    if (t.state !== "done") { sayIn(card, `task ${id} ${t.state}: ${t.error || t.note || "see the task"}`, "bad", true); return; }
+    const res = ((t.steps || []).find((s) => s.step === "lookup") || {}).result || {};
+    redraw(card, res.found ? `task ${id} done: what was found is among the choices above.` : `task ${id} done: nothing found by the album's ids.`, res.found ? "ok" : "muted");
   }
   async function apply(card, choice) {
     if (choice.kind === "clear" && !confirm("Clear the cover? The old one is kept in artwork/; the files lose their embedded cover.")) return;
@@ -228,14 +249,15 @@
         : String(e.message || e), "bad");
     }
   }
-  document.querySelectorAll(".card").forEach((card) => {
+  // a card's buttons, on the page's cards and on a card drawn again
+  function wire(card) {
     card.querySelectorAll("button[data-choice]").forEach((b) => b.addEventListener("click", () => apply(card, JSON.parse(b.dataset.choice))));
     const url = card.querySelector("[data-url]");
     card.querySelector("[data-url-apply]")?.addEventListener("click", () => {
       if (!url.value.trim()) { sayIn(card, "paste an image URL first", "bad"); return; }
       apply(card, { kind: "url", url: url.value.trim() });
     });
-    // the album looked up on Discogs, iTunes and Deezer by its ids: the page shows what was found once reloaded
+    // the album looked up on Discogs, iTunes and Deezer by its ids: the card shows what was found when it is done
     card.querySelector("[data-lookup]")?.addEventListener("click", async () => {
       if (card.classList.contains("busy")) return;
       card.classList.add("busy");
@@ -255,7 +277,8 @@
         sayIn(card, `task ${j.task} plans it; run the removal on /deletes when it is planned.`, "ok");
       } catch (e) { card.classList.remove("busy"); sayIn(card, String(e.message || e), "bad"); }
     });
-  });
+    wireCrops(card);
+  }
   const BOX_MIN = {{ box_min }};
   // a square drawn on the image: kept in the shown image's pixels, sent in the full image's
   function cropper(card) {
@@ -381,7 +404,7 @@
     return { open, openJoin };
   }
   const enc = (p) => encodeURIComponent(p).replace(/%2F/g, "/");
-  document.querySelectorAll(".card").forEach((card) => {
+  function wireCrops(card) {
     let ed = null, first = null;
     card.querySelectorAll("button[data-crop]").forEach((b) => b.addEventListener("click", () => {
       ed = ed || cropper(card);
@@ -400,10 +423,33 @@
       ed = ed || cropper(card);
       ed.openJoin(a, b.dataset.join);
     }));
-  });
+  }
+  document.querySelectorAll(".card").forEach(wire);
+  // the page's cards drawn again, but those the person is working in or a task is on
+  async function redrawAll() {
+    let doc;
+    try {
+      const r = await fetch(location.href);
+      if (!r.ok) throw new Error(r.status);
+      doc = new DOMParser().parseFromString(await r.text(), "text/html");
+    } catch (e) { return false; }
+    doc.querySelectorAll(".card[data-id]").forEach((fresh) => {
+      const card = document.querySelector(`.card[data-id="${fresh.dataset.id}"]`);
+      if (card && !inUse(card) && !card.classList.contains("busy")) swap(card, fresh);
+    });
+    return true;
+  }
+  // a lookup of every odd album, followed here; when it is done, the cards show what was found
   document.getElementById("lookup").addEventListener("click", async () => {
-    try { const j = await post("/api/v1/covers/lookup", {}); say(`lookup queued: task ${j.task} (about 10 s an album; reload when it is done)`, "ok"); }
-    catch (e) { say(String(e.message || e), "bad"); }
+    let j;
+    try { j = await post("/api/v1/covers/lookup", {}); } catch (e) { say(String(e.message || e), "bad"); return; }
+    say(`lookup queued: task ${j.task} (about 10 s an album); the cards show what was found when it is done`, "ok");
+    const t = await until(j.task, (st) => say(`lookup: task ${j.task} ${st}… (about 10 s an album)`), 10000);
+    if (t.state !== "done") { say(`lookup: task ${j.task} ${t.state}: ${t.error || t.note || "see the task"}`, "bad"); return; }
+    const res = ((t.steps || []).find((s) => s.step === "lookup") || {}).result || {};
+    const shown = await redrawAll();
+    say(`lookup: task ${j.task} done: something found for ${res.found || 0} of the ${res.asked || 0} albums asked`
+      + (res.skipped ? ` (${res.skipped} looked up before)` : "") + (shown ? "." : ". Reload the page to see them."), "ok");
   });
   document.getElementById("scan").addEventListener("click", async () => {
     try { const j = await post("/api/v1/covers/scan", { caa: document.getElementById("caa").checked }); say(`scan queued: task ${j.task}`, "ok"); }

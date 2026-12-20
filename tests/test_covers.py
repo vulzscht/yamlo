@@ -429,6 +429,12 @@ def test_the_image_route_serves_only_the_albums_folder(library, tmp_path):
     assert 'data-crop="artwork/front.png"' in page.text and 'data-crop="artwork/disc-edge.jpg"' not in page.text
     assert '<div class="cropper" hidden>' in page.text and "[hidden] { display: none !important; }" in page.text
     assert "data-result" in page.text and "overflow: hidden; }  /* the shade stays on the image */" in page.text
+    # an album's images carry its version (the browser keeps them an hour; a new cover.jpg is a new URL),
+    # and a card is drawn again in place from the page searched by its album id
+    v = client.get("/api/v1/covers/2").json()["version"]
+    assert f"image/cover.jpg?size=360&amp;v={v}" in page.text or f"image/cover.jpg?size=360&v={v}" in page.text
+    one = client.get("/covers?q=2").text
+    assert one.count('class="card"') == 1 and 'data-id="2"' in one and "fetch(`/covers?q=${card.dataset.id}`)" in one
 
 
 def test_apply_api_versions_tokens_and_choices(library):
