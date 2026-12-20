@@ -82,7 +82,7 @@ from urllib.parse import urlsplit
 from . import cover_lookup, db, library, tasks, write
 from .net import COVERARTARCHIVE, NetError
 from .review import UUID, Refused
-from .text import COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
+from .text import AUDIO_EXTS, COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
 
 log = logging.getLogger("yamlo.covers")
 
@@ -99,6 +99,7 @@ MAX_PX = 3000
 QUALITY = 92
 FETCH_LIMIT = 50_000_000
 LOCAL_SHOWN = 60  # images of one folder kept as candidates
+SOURCE = "@source/"  # a path under the torrent folder the album's files are seeded from, not the album's folder
 CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
 # an earlier cover kept in artwork/, and why it went (keep_old, and the scripts before it)
 SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
@@ -214,6 +215,92 @@ def local_images(folder: str) -> list[str]:
     return sorted(out, key=lambda r: (r.split(os.sep)[0].casefold() != "artwork" or os.sep not in r, r.casefold()))
 
 
+def downloads_dirs(root) -> dict[tuple[int, int], str]:
+    """(device, inode) -> the folder, of every file under the downloads folder
+    that has another link (what the torrent client seeds and the library
+    links to)."""
+    out: dict[tuple[int, int], str] = {}
+    if not root or not os.path.isdir(root):
+        return out
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        for n in fns:
+            try:
+                st = os.lstat(os.path.join(dp, n))
+            except OSError:
+                continue
+            if st.st_nlink > 1:
+                out[(st.st_dev, st.st_ino)] = dp
+    return out
+
+
+def source_of(a: dict, index: dict, root) -> tuple[str, str] | None:
+    """The torrent folder the album's files are hard links of: (the folder its
+    images are taken from, the album's own folder relative to it). The import
+    links the audio only, so a rip's scans stay there. One level up from the
+    album's folder (a disc's folder: the release's scans sit beside it), never
+    the downloads folder itself; None when no file is seeded."""
+    dirs = set()
+    for p in a["items"]:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if st.st_nlink > 1 and (st.st_dev, st.st_ino) in index:
+            dirs.add(index[(st.st_dev, st.st_ino)])
+    if not dirs or not root:
+        return None
+    top = os.path.realpath(root)
+    own = os.path.realpath(os.path.commonpath(sorted(dirs)))
+    if own == top or os.path.commonpath([top, own]) != top:
+        return None
+    up = os.path.dirname(own)
+    base = up if up != top else own
+    return base, os.path.relpath(own, base) if base != own else ""
+
+
+def has_audio(folder: str) -> bool:
+    return any(ext_of(f) in AUDIO_EXTS for _, _, fns in os.walk(folder) for f in fns)
+
+
+def source_images(base: str, own: str = "") -> list[str]:
+    """Image files under the torrent folder (paths relative to it): the
+    album's own folder and what has no audio (scans, artwork), never another
+    album's or disc's folder; set_aside() ones left out."""
+    out = []
+    if not base or not os.path.isdir(base):
+        return out
+    mine = os.path.join(base, own) if own else base
+    for dp, dns, fns in os.walk(base):
+        keep = []
+        for d in sorted(dns):
+            if d in SKIP_DIRS or d.startswith("."):
+                continue
+            sub = os.path.join(dp, d)
+            if os.path.commonpath([sub, mine]) in (sub, mine) or not has_audio(sub):
+                keep.append(d)
+        dns[:] = keep
+        for f in fns:
+            if ext_of(f) in IMAGE_EXTS and not f.startswith(".") and not set_aside(f):
+                out.append(os.path.relpath(os.path.join(dp, f), base))
+    return sorted(out, key=str.casefold)
+
+
+def source_in(row) -> str:
+    """The torrent folder the scan found for the album ("" when none)."""
+    cands = json.loads(row["candidates"] or "[]")
+    return (cands[0].get("source") or "") if cands else ""
+
+
+def at(folder: str, source: str, rel: str) -> str:
+    """inside() the album's folder, or the torrent folder for a SOURCE path."""
+    if rel.startswith(SOURCE):
+        if not source:
+            raise Refused("outside-folder", "the album has no torrent folder its files are seeded from", 403)
+        return inside(source, rel[len(SOURCE) :])
+    return inside(folder, rel)
+
+
 def inside(folder: str, rel: str) -> str:
     """The real path of `rel` under the folder; Refused when it leads out of
     it (a `..`, a symlink out) or is not an image file."""
@@ -234,7 +321,8 @@ def inside(folder: str, rel: str) -> str:
 # --- what is odd, and what may replace it ----------------------------------------------
 
 
-def current_of(a: dict, caa: dict | None = None, web: dict | None = None) -> dict:
+def current_of(a: dict, caa: dict | None = None, web: dict | None = None,
+               source: tuple[str, str] | None = None) -> dict:  # fmt: skip
     c = {"kind": "current", "album": a["album"], "albumartist": a["albumartist"], "mb_albumid": a["mb_albumid"],
          "mb_releasegroupid": a["mb_releasegroupid"], "artpath": a["artpath"], "path": "", "exists": False}  # fmt: skip
     if caa and caa.get("release") == a["mb_albumid"]:
@@ -243,6 +331,8 @@ def current_of(a: dict, caa: dict | None = None, web: dict | None = None) -> dic
         c["web"] = web
     if not (a["folder"] and os.path.isdir(a["folder"])):
         c["no_folder"] = True
+    if source and os.path.isdir(source[0]):
+        c["source"], c["source_own"] = source
     art = a["artpath"]
     if art and os.path.isfile(art):
         c["exists"] = True
@@ -302,6 +392,16 @@ def candidates_of(a: dict, cur: dict) -> list[dict]:
             c["flag"] = "a narrow strip: a disc's edge or a spine, not a front"
         out.append(c)
         crops(rel, info)
+    # the torrent's own scans, which the import did not link (read only, never changed)
+    src = cur.get("source") or ""
+    for rel in source_images(src, cur.get("source_own") or "")[:LOCAL_SHOWN]:
+        info = image_info(os.path.join(src, rel))
+        c = {"kind": "local", "path": SOURCE + rel, "source": True, **info}
+        r = ratio(info)
+        if r and (r > STRIP or r < 1 / STRIP):
+            c["flag"] = "a narrow strip: a disc's edge or a spine, not a front"
+        out.append(c)
+        crops(SOURCE + rel, info)
     caa = cur.get("caa") or {}
     if UUID.fullmatch(a["mb_albumid"] or "") and caa.get("front") is not False:
         out.append({"kind": "caa-release", "url": f"{COVERARTARCHIVE}/release/{a['mb_albumid']}/front",
@@ -379,7 +479,9 @@ def rescan_one(conn, settings, aid: int) -> None:
         return
     a = albums[0]
     known = stored(conn)
-    cur = current_of(a, (known.get(aid) or {}).get("caa"), (known.get(aid) or {}).get("web"))
+    prev = known.get(aid) or {}
+    src = (prev["source"], prev.get("source_own") or "") if prev.get("source") else None
+    cur = current_of(a, prev.get("caa"), prev.get("web"), src)
     known[aid] = cur
     store(conn, aid, a["folder"], problems_of(cur, same_images(known).get(aid, [])), candidates_of(a, cur))
 
@@ -390,12 +492,14 @@ def rescan_one(conn, settings, aid: int) -> None:
 def step_local(run: tasks.Run) -> dict:
     albums = beets_albums(run.settings.beets_library, base=str(run.settings.library_dir or ""))
     known = stored(run.conn)
+    downloads = run.settings.downloads_dir
+    index = downloads_dirs(downloads)
     currents = {}
     for n, a in enumerate(albums):
         if n % 50 == 0 and run.stopping():
             raise tasks.Interrupted()
         prev = known.get(a["id"]) or {}
-        currents[a["id"]] = current_of(a, prev.get("caa"), prev.get("web"))
+        currents[a["id"]] = current_of(a, prev.get("caa"), prev.get("web"), source_of(a, index, downloads))
     if albums and all(c.get("no_folder") for c in currents.values()):
         raise tasks.Stopped("no album's folder is there: is the music share mounted?")
     same = same_images(currents)
@@ -620,7 +724,7 @@ def normalise_choice(row, choice: dict) -> dict:
     out = {"kind": kind}
     if kind in ("local", "crop"):
         rel = str(choice.get("path") or "")
-        inside(row["path"], rel)
+        at(row["path"], source_in(row), rel)
         if set_aside(rel):
             raise Refused("set-aside", "that image was set aside as not this album's front", 409)
         turn = turn_of(choice)
@@ -643,7 +747,7 @@ def normalise_choice(row, choice: dict) -> dict:
         if paths[0] == paths[1]:
             raise Refused("bad-choice", "two different images are joined", 422)
         for rel in paths:
-            inside(row["path"], rel)
+            at(row["path"], source_in(row), rel)
             if set_aside(rel):
                 raise Refused("set-aside", "that image was set aside as not this album's front", 409)
         if choice.get("box") is None:
@@ -741,12 +845,12 @@ def encode(im) -> bytes:
     return out.getvalue()
 
 
-def new_image(settings, folder: str, choice: dict) -> bytes | None:
+def new_image(settings, folder: str, choice: dict, source: str = "") -> bytes | None:
     kind = choice["kind"]
     if kind == "clear":
         return None
     if kind in ("local", "crop", "shrink"):
-        with open(inside(folder, choice["path"]), "rb") as fh:
+        with open(at(folder, source, choice["path"]), "rb") as fh:
             data = fh.read()
         if kind == "shrink":
             out = prepare(data)
@@ -759,7 +863,7 @@ def new_image(settings, folder: str, choice: dict) -> bytes | None:
     if kind == "join":
         from . import join  # numpy: loaded only when a join is asked for
 
-        a, b = (inside(folder, x) for x in choice["paths"])
+        a, b = (at(folder, source, x) for x in choice["paths"])
         try:
             p = join.plan(a, b)
         except join.NoJoin as e:
@@ -901,7 +1005,8 @@ def step_apply(run: tasks.Run) -> dict:
     audio = [p for p in a["items"] if os.path.isfile(p)]
     # a hard-linked file is left as it is: its other name may be a seeding torrent's data
     linked = [p for p in audio if os.stat(p).st_nlink > 1]
-    data = new_image(s, folder, choice)
+    row = run.conn.execute("SELECT candidates FROM covers WHERE album_id = ?", (aid,)).fetchone()
+    data = new_image(s, folder, choice, source_in(row) if row else "")
     old = a["artpath"] if a["artpath"] and os.path.isfile(a["artpath"]) else ""
     jpg_here = old and ext_of(old) in ("jpg", "jpeg") and os.path.dirname(old) == folder
     target = old if jpg_here else os.path.join(folder, "cover.jpg")
