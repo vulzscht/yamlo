@@ -43,9 +43,13 @@ Task kinds:
                 clear), the old cover goes into `artwork/` under a name that
                 says it was the cover (numbered, never over another file),
                 and the image is embedded into every audio file through the
-                guarded write (a hard-linked file stops the whole apply
-                before anything changes; the audio hash must not move).
-                Holds the work dir's lock.
+                guarded write (the audio hash must not move). A file with
+                another hard link is not embedded into: the other name may
+                be what the torrent client seeds, which a write would
+                change. The cover.jpg is still written (a music server
+                takes it first), and the result says how many files were
+                left and how many of them are still seeded. Holds the work
+                dir's lock.
 
 A crop or a join reads its images and never changes them: the square is cut from the
 bytes read, and the new cover.jpg is written beside it. (When the image is
@@ -870,6 +874,17 @@ def _teardown(run: tasks.Run, outcome: str, step: str, note: str) -> None:
                                "task": run.id, "outcome": outcome, "note": note[:1000]}, None)  # fmt: skip
 
 
+def seeded_count(settings, paths: list[str]) -> int | None:
+    """How many of these files the torrent client still seeds: their inode
+    is under the downloads folder (None when no downloads folder is set)."""
+    if not settings.downloads_dir or not os.path.isdir(settings.downloads_dir):
+        return None
+    from .intake import downloads_inodes
+
+    seeded = downloads_inodes(str(settings.downloads_dir))
+    return sum((st.st_dev, st.st_ino) in seeded for st in map(os.stat, paths))
+
+
 def step_apply(run: tasks.Run) -> dict:
     s, aid, who = run.settings, int(run.args["album_id"]), run.task["who"]
     choice = run.args.get("choice") or {}
@@ -884,10 +899,8 @@ def step_apply(run: tasks.Run) -> dict:
     if not folder or not os.path.isdir(folder):
         raise tasks.Stopped(f"the album's folder is not there: {folder}")
     audio = [p for p in a["items"] if os.path.isfile(p)]
+    # a hard-linked file is left as it is: its other name may be a seeding torrent's data
     linked = [p for p in audio if os.stat(p).st_nlink > 1]
-    if linked:
-        raise tasks.Stopped(f"hard-linked: {len(linked)} of the album's files ({os.path.basename(linked[0])}, ...):"
-                            " nothing changed")  # fmt: skip
     data = new_image(s, folder, choice)
     old = a["artpath"] if a["artpath"] and os.path.isfile(a["artpath"]) else ""
     jpg_here = old and ext_of(old) in ("jpg", "jpeg") and os.path.dirname(old) == folder
@@ -921,6 +934,8 @@ def step_apply(run: tasks.Run) -> dict:
 
     written, refused, failed = 0, [], []
     for p in audio:
+        if p in linked:
+            continue
         try:
             write.guarded(p, lambda f: set_picture(f, data), logit)
             written += 1
@@ -931,6 +946,8 @@ def step_apply(run: tasks.Run) -> dict:
     beets_note = "unchanged" if new_art == (old or None) else sync_artpath(s, aid, new_art)
     result = {"cover": new_art, "bytes": len(data) if data else 0, "kept_as": kept, "files": len(audio),
               "embedded": written, "refused": refused, "failed": failed, "beets_artpath": beets_note}  # fmt: skip
+    if linked:
+        result["not_embedded"] = {"files": len(linked), "why": "hard-linked", "seeded": seeded_count(s, linked)}
     state = "applied" if not refused and not failed else "partial"
     before = run.conn.execute("SELECT problems FROM covers WHERE album_id = ?", (aid,)).fetchone()
     seen = codes(json.loads(before["problems"] or "[]")) if before else []

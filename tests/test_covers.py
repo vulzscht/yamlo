@@ -1,9 +1,10 @@
 """Covers: what is odd about each album's cover, the candidates (never a
 title search), the crop of a sleeve's front panel, and the apply: the old
 cover kept in artwork/, the new one embedded through the guarded write with
-the audio hash unchanged, a hard-linked file refused, clear; the image route
+the audio hash unchanged, a hard-linked file left (the cover.jpg only), clear; the image route
 serves nothing outside the album's folder."""
 
+import dataclasses
 import io
 import json
 import os
@@ -349,17 +350,35 @@ def test_a_drawn_square_is_cut_from_the_image_and_the_image_is_not_touched(album
 
 
 @needs_audio
-def test_a_hard_linked_file_stops_the_apply_with_nothing_changed(album, tmp_path):
+def test_a_hard_linked_file_gets_the_cover_jpg_but_nothing_embedded(album, tmp_path):
     s, w, folder, tracks = album
-    os.link(tracks[1], tmp_path / "seeding.flac")
-    old = (folder / "cover.jpg").read_bytes()
-    data = tracks[0].read_bytes()
-    tid = apply(w, {"kind": "local", "path": "artwork/front.png"}, outcome="stopped")
-    assert "hard-linked" in tasks.get(w.conn, tid)["note"]
-    assert (folder / "cover.jpg").read_bytes() == old and tracks[0].read_bytes() == data
-    assert not list((folder / "artwork").glob("*was the cover*"))
-    d = json.loads(rows(w.conn)[7]["decision"])
-    assert d["outcome"] == "stopped" and "hard-linked" in d["note"]
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    os.link(tracks[1], downloads / "seeding.flac")  # what a torrent client seeds
+    w = Worker(dataclasses.replace(s, downloads_dir=downloads), name="w")
+    linked = tracks[1].read_bytes()
+    apply(w, {"kind": "local", "path": "artwork/front.png"})
+    new = (folder / "cover.jpg").read_bytes()
+    assert Image.open(folder / "cover.jpg").size == (600, 600)
+    assert list((folder / "artwork").glob("*was the cover*"))
+    # the file with another name is not written; the other one is
+    assert tracks[1].read_bytes() == linked and (downloads / "seeding.flac").read_bytes() == linked
+    assert [p.data for p in pictures(tracks[0])] == [new]
+    r = rows(w.conn)[7]
+    assert r["state"] == "applied" and r["problems"] == {}
+    res = json.loads(r["decision"])["result"]
+    assert (
+        res["embedded"] == 1
+        and res["refused"] == []
+        and res["not_embedded"] == {"files": 1, "why": "hard-linked", "seeded": 1}
+    )
+    page = TestClient(create_app(w.settings)).get("/covers?q=7").text
+    assert "not embedded: 1 file is a hard link (still seeded)" in page
+    # the seeding ended (the downloads copy gone, another link kept): no longer counted as seeded
+    (downloads / "seeding.flac").unlink()
+    os.link(tracks[1], tmp_path / "media.flac")
+    apply(w, {"kind": "local", "path": "artwork/inlay.png"})
+    assert json.loads(rows(w.conn)[7]["decision"])["result"]["not_embedded"]["seeded"] == 0
 
 
 @needs_audio
