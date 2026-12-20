@@ -47,7 +47,8 @@ class ChoiceBody(BaseModel):
     box [x0, y0, x1, y1] a square in the image's pixels; turn 90|180|270
     degrees clockwise first, for a scan made on its side) | join (paths: two
     images that overlap; box on the joined image) | caa-release |
-    caa-group | url (url) | clear | keep."""
+    caa-group | web (url: one the album's lookup found) | url (url) | clear |
+    keep."""
 
     kind: str
     path: str | None = None
@@ -340,6 +341,52 @@ def register(app: FastAPI, settings, status, who) -> None:
             return {"task": tasks.enqueue(c, covers.SCAN, {"caa": body.caa}, who=who(request))}
         finally:
             c.close()
+
+    @app.post("/api/v1/covers/lookup")
+    def api_lookup_all(request: Request) -> dict:
+        """A covers-lookup task over the odd albums: Discogs, iTunes and
+        Deezer, by each album's ids (those looked up before are skipped)."""
+        c = conn()
+        try:
+            if c.execute(f"SELECT 1 FROM tasks WHERE kind = '{covers.LOOKUP}' AND state IN ('queued', 'running')"
+                         " AND json_extract(args, '$.album_id') IS NULL").fetchone():  # fmt: skip
+                raise Refused("task-open", "a lookup of the odd albums is queued already")
+            return {"task": tasks.enqueue(c, covers.LOOKUP, {}, who=who(request))}
+        finally:
+            c.close()
+
+    @app.post("/api/v1/covers/{album_id}/lookup")
+    def api_lookup(album_id: int, request: Request) -> dict:
+        """One album looked up by its ids, again even when it was before."""
+        c = conn()
+        try:
+            r = row_of(c, album_id)
+            if "no-folder" in covers.codes(json.loads(r["problems"] or "[]")):
+                raise Refused("no-folder", "the album's folder is not there", 409)
+            return {"task": tasks.enqueue(c, covers.LOOKUP, {"album_id": album_id}, who=who(request))}
+        finally:
+            c.close()
+
+    @app.get("/api/v1/covers/{album_id}/web")
+    def api_web(album_id: int, url: str, size: int = 360):
+        """A preview of an image the album's lookup found (fetched once, kept)."""
+        c = conn()
+        try:
+            cands = json.loads(row_of(c, album_id)["candidates"] or "[]")
+        finally:
+            c.close()
+        if not any(x.get("kind") == "web" and x.get("url") == url for x in cands[1:]):
+            raise Refused("not-found", "not an image the album's lookup found", 404)
+        try:
+            data = covers.web_image(settings, url)
+        except NetError as e:
+            raise Refused("unreachable", str(e), 502) from None
+        if not data:
+            raise Refused("no-front", "the image is not there any more", 404)
+        try:
+            return Response(thumb(data, min(max(size, 64), 1200), None), media_type="image/jpeg", headers=IMG_HEADERS)
+        except Exception:  # noqa: BLE001 -- an image Pillow cannot read
+            raise Refused("unreadable", "the image cannot be read", 415) from None
 
     @app.post("/api/v1/covers/{album_id}/apply")
     def api_apply(album_id: int, body: ChoiceBody, request: Request, dry_run: bool = False,
