@@ -1069,3 +1069,47 @@ def test_a_seeded_albums_torrent_scans_are_choices_and_are_only_read(tmp_path):
     res = client.post("/api/v1/covers/3/apply", json={"kind": "local", "path": "@source/cover.png"},
                       headers={"If-Match": str(v3), "x-authentik-username": "alice"})  # fmt: skip
     assert res.json()["rule"] == "outside-folder"
+
+
+# --- a cover only embedded in the files ------------------------------------------------------------
+
+
+@needs_audio
+def test_a_cover_only_embedded_in_the_files_is_offered_and_written_out(tmp_path):
+    folder = tmp_path / "lib" / "Embedded"
+    folder.mkdir(parents=True)
+    tracks = []
+    for i in (1, 2):
+        p = folder / f"0{i} t.flac"
+        fixtures.tone(p, 1.0, 440 * i, fixtures.FLAC)
+        tracks.append(p)
+    pic = io.BytesIO()
+    Image.new("RGB", (500, 500), (20, 120, 220)).save(pic, "JPEG")
+    for t in tracks:
+        covers.set_picture(str(t), pic.getvalue())
+    s = settings_for(tmp_path, beets_library=beets_lib(tmp_path / "library.db",
+                                                       [{"id": 9, "album": "Embedded", "items": tracks,
+                                                         "art": folder / "cover.jpg"}]))  # fmt: skip
+    w = scan(s)
+    r = rows(w.conn)[9]
+    assert r["state"] == "odd" and "only embedded" in r["problems"]["no-cover"]["detail"]
+    e = next(c for c in r["candidates"] if c["kind"] == "embedded")
+    assert (e["file"], e["width"], e["height"]) == ("01 t.flac", 500, 500)
+    client = TestClient(create_app(s))
+    got = client.get("/api/v1/covers/9/embedded", params={"size": 200})
+    assert got.status_code == 200 and Image.open(io.BytesIO(got.content)).size == (200, 200)
+    assert "embedded in the files" in client.get("/covers?q=9").text
+    before = [t.read_bytes() for t in tracks]
+    v = client.get("/api/v1/covers/9").json()["version"]
+    res = client.post("/api/v1/covers/9/apply", json={"kind": "embedded", "file": "../../elsewhere.flac"},
+                      headers={"If-Match": str(v), "x-authentik-username": "alice"})  # fmt: skip
+    assert res.status_code == 200, res.text
+    assert w.run_once() == "done"
+    # the file the scan read, whatever the page sent; written out as it is, the files not touched
+    assert (folder / "cover.jpg").read_bytes() == pic.getvalue()
+    assert [t.read_bytes() for t in tracks] == before
+    r = rows(w.conn)[9]
+    assert r["state"] == "applied" and r["problems"] == {}
+    d = json.loads(r["decision"])
+    assert d["choice"] == {"kind": "embedded", "file": "01 t.flac"} and d["result"]["embedded"] == 0
+    assert not client.get("/api/v1/covers/9").json()["current"].get("embedded")
