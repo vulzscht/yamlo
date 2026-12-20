@@ -103,7 +103,7 @@ SOURCE = "@source/"  # a path under the torrent folder the album's files are see
 CAA_ERRORS = 5  # this many failed HEADs in a row stop the scan's CAA step
 # an earlier cover kept in artwork/, and why it went (keep_old, and the scripts before it)
 SET_ASIDE = re.compile(r"\(([^()]*), was the cover\)(?: \d+)?$")
-CHOICES = ("local", "crop", "join", "shrink", "caa-release", "caa-group", "web", "url", "clear", "keep")
+CHOICES = ("local", "crop", "join", "shrink", "embedded", "caa-release", "caa-group", "web", "url", "clear", "keep")
 PROBLEMS = {
     "no-folder": "the album's folder is not there: beets' rows point at files moved away",
     "no-cover": "no cover",
@@ -178,6 +178,44 @@ def image_info(path: str) -> dict:
     except Exception:  # noqa: BLE001 -- any failure to read is the finding
         d["unreadable"] = True
     return d
+
+
+def bytes_info(data: bytes) -> dict:
+    """image_info() of an image held in memory."""
+    from PIL import Image
+
+    d = {"size": len(data), "width": None, "height": None, "format": ""}
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            d["width"], d["height"] = im.size
+            d["format"] = (im.format or "").lower()
+    except Exception:  # noqa: BLE001 -- any failure to read is the finding
+        d["unreadable"] = True
+    return d
+
+
+def embedded_front(path: str) -> bytes | None:
+    """The cover embedded in an audio file: its front picture, or the first
+    one when none is marked front (what a music server shows when the
+    folder has no cover file); None when it carries none."""
+    from mediafile import ImageType, MediaFile
+
+    try:
+        ims = MediaFile(path).images or []
+    except Exception:  # noqa: BLE001 -- a file mediafile cannot read carries none it can give
+        return None
+    if not ims:
+        return None
+    return next((i for i in ims if i.type == ImageType.front), ims[0]).data or None
+
+
+def audio_inside(folder: str, rel: str) -> str:
+    """The real path of an audio file under the album's folder; "" when it
+    leads out of it, is not audio or is not there."""
+    root = os.path.realpath(folder) if folder else ""
+    p = os.path.realpath(os.path.join(root, rel)) if root else ""
+    ok = p and os.path.commonpath([root, p]) == root and ext_of(p) in AUDIO_EXTS and os.path.isfile(p)
+    return p if ok else ""
 
 
 def ratio(info: dict) -> float | None:
@@ -341,6 +379,13 @@ def current_of(a: dict, caa: dict | None = None, web: dict | None = None,
         root = os.path.realpath(a["folder"]) if a["folder"] else ""
         if root and os.path.commonpath([root, os.path.realpath(art)]) == root:
             c["path"] = os.path.relpath(art, a["folder"])
+    elif not c.get("no_folder"):
+        # no cover file: what the files carry, which a music server shows instead
+        first = next((p for p in a["items"] if os.path.isfile(p)), "")
+        data = embedded_front(first) if first else None
+        if data:
+            c["embedded"] = {"file": os.path.relpath(first, a["folder"]), **bytes_info(data),
+                             "md5": hashlib.md5(data).hexdigest()}  # fmt: skip
     return c
 
 
@@ -349,7 +394,10 @@ def problems_of(cur: dict, same: list[int]) -> list[dict]:
         return [{"code": "no-folder", "detail": "plan its removal from beets' database (no file is deleted)"}]
     out = []
     if not cur["exists"]:
-        out.append({"code": "no-cover", "detail": "the file is gone" if cur["artpath"] else "none set"})
+        detail = "the file is gone" if cur["artpath"] else "none set"
+        if cur.get("embedded"):
+            detail = "only embedded in the files (a music server shows it), no cover file"
+        out.append({"code": "no-cover", "detail": detail})
     elif cur.get("unreadable"):
         out.append({"code": "unreadable", "detail": cur.get("format") or ext_of(cur["artpath"])})
     else:
@@ -380,6 +428,9 @@ def candidates_of(a: dict, cur: dict) -> list[dict]:
                 x0, y0, x1, y1 = crop_box(info["width"], info["height"], side)
                 out.append({"kind": "crop", "path": rel, "side": side, "width": x1 - x0, "height": y1 - y0})
 
+    e = cur.get("embedded") or {}
+    if e and not e.get("unreadable"):
+        out.append({"kind": "embedded", **{k: e[k] for k in ("file", "size", "width", "height", "format")}})
     if cur.get("path") and not cur.get("unreadable"):
         crops(cur["path"], cur)
     for rel in local_images(folder)[:LOCAL_SHOWN]:
@@ -762,6 +813,11 @@ def normalise_choice(row, choice: dict) -> dict:
             raise Refused("fits", f"the cover is {cur.get('size', 0) / 1e6:.1f} MB: it fits already", 409)
         inside(row["path"], rel)
         out["path"] = rel
+    elif kind == "embedded":
+        e = cur.get("embedded") or {}
+        if not e or e.get("unreadable"):
+            raise Refused("no-embedded", "the album's files carry no cover that can be read", 409)
+        out["file"] = e["file"]
     elif kind in ("caa-release", "caa-group"):
         mbid = cur.get("mb_albumid" if kind == "caa-release" else "mb_releasegroupid") or ""
         if not UUID.fullmatch(mbid):
@@ -860,6 +916,12 @@ def new_image(settings, folder: str, choice: dict, source: str = "") -> bytes | 
         if kind == "crop":
             return prepare(data, choice.get("side"), choice.get("box"), choice.get("turn") or 0)
         return prepare(data, turn=choice.get("turn") or 0)
+    if kind == "embedded":
+        p = audio_inside(folder, choice["file"])
+        data = embedded_front(p) if p else None
+        if not data:
+            raise tasks.Stopped("the album's file carries no cover any more: scan again")
+        return prepare(data)
     if kind == "join":
         from . import join  # numpy: loaded only when a join is asked for
 
@@ -1038,7 +1100,8 @@ def step_apply(run: tasks.Run) -> dict:
         tasks.event(run.conn, "write", who, run.id, op="cover", path=ev["path"], hash=ev["hash"], album_id=aid)
 
     written, refused, failed = 0, [], []
-    for p in audio:
+    # the files' own cover written out as cover.jpg: they carry it already
+    for p in audio if choice.get("kind") != "embedded" else []:
         if p in linked:
             continue
         try:
@@ -1051,7 +1114,7 @@ def step_apply(run: tasks.Run) -> dict:
     beets_note = "unchanged" if new_art == (old or None) else sync_artpath(s, aid, new_art)
     result = {"cover": new_art, "bytes": len(data) if data else 0, "kept_as": kept, "files": len(audio),
               "embedded": written, "refused": refused, "failed": failed, "beets_artpath": beets_note}  # fmt: skip
-    if linked:
+    if linked and choice.get("kind") != "embedded":
         result["not_embedded"] = {"files": len(linked), "why": "hard-linked", "seeded": seeded_count(s, linked)}
     state = "applied" if not refused and not failed else "partial"
     before = run.conn.execute("SELECT problems FROM covers WHERE album_id = ?", (aid,)).fetchone()

@@ -474,6 +474,27 @@ def register(app: FastAPI, settings, status, who) -> None:
             raise Refused("unreadable", "the image cannot be read", 415) from None
         return Response(data, media_type="image/jpeg", headers=IMG_HEADERS)
 
+    @app.get("/api/v1/covers/{album_id}/embedded")
+    def api_embedded(album_id: int, size: int = 360):
+        """The cover embedded in the album's file the scan read (an album with
+        no cover file: what a music server shows), at most `size` px a side."""
+        c = conn()
+        try:
+            row = row_of(c, album_id)
+        finally:
+            c.close()
+        cands = json.loads(row["candidates"] or "[]")
+        e = (cands[0] if cands else {}).get("embedded") or {}
+        p = covers.audio_inside(row["path"], e["file"]) if e.get("file") else ""
+        data = covers.embedded_front(p) if p else None
+        if not data:
+            raise Refused("no-embedded", "the album's files carry no cover the scan found", 404)
+        try:
+            out = thumb(data, min(max(size, 64), 1200), None)
+        except Exception:  # noqa: BLE001 -- an image Pillow cannot read
+            raise Refused("unreadable", "the image cannot be read", 415) from None
+        return Response(out, media_type="image/jpeg", headers=IMG_HEADERS)
+
     @app.get("/api/v1/covers/{album_id}/caa/{which}")
     def api_caa(album_id: int, which: str, size: int = 250):
         """The Cover Art Archive's thumbnail (250 or 500 px) of the album's
