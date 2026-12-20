@@ -1001,3 +1001,71 @@ def test_a_found_image_is_applied_from_its_kept_copy(album, monkeypatch):
     assert Image.open(folder / "cover.jpg").size == (1500, 1500)
     assert len(pictures(tracks[0])) == 1
     assert [u for u, p in fake.asked] == [IT] and fake.asked[0][1] == {"follow": False}
+
+
+# --- a seeded album's torrent folder -------------------------------------------------------------
+
+
+def test_a_seeded_albums_torrent_scans_are_choices_and_are_only_read(tmp_path):
+    dl = tmp_path / "downloads"
+    release = dl / "Band - Discography" / "Albums" / "2004 - One"
+    (release / "CD1").mkdir(parents=True)
+    (release / "CD1" / "01 a.flac").write_bytes(b"one")  # the release's other disc: another album
+    (release / "Bonus CD").mkdir()
+    (release / "Bonus CD" / "01 b.flac").write_bytes(b"bonus")
+    front = img(release / "Covers" / "front.png", 900, 900, (10, 10, 200))
+    img(release / "Covers" / "back.png", 900, 600)
+    img(release / "CD1" / "disc.png", 400, 400)  # under another disc's folder: not this album's
+    img(dl / "Band - Discography" / "Albums" / "2005 - Two" / "Covers" / "two.png", 500, 500)
+    (dl / "Band - Discography" / "Albums" / "2005 - Two" / "01 c.flac").write_bytes(b"two")
+    single = dl / "Single"
+    single.mkdir()
+    (single / "01 d.flac").write_bytes(b"single")
+    img(single / "cover.png", 600, 600)
+    img(dl / "loose.png", 600, 600)  # the downloads folder itself: never
+    lib = tmp_path / "lib"
+    (lib / "One Bonus").mkdir(parents=True)
+    os.link(release / "Bonus CD" / "01 b.flac", lib / "One Bonus" / "01 b.flac")
+    (lib / "Single").mkdir()
+    os.link(single / "01 d.flac", lib / "Single" / "01 d.flac")
+    (lib / "Mine").mkdir()
+    (lib / "Mine" / "01 e.flac").write_bytes(b"mine")
+    albums = [{"id": 1, "album": "One Bonus", "items": [lib / "One Bonus" / "01 b.flac"]},
+              {"id": 2, "album": "Single", "items": [lib / "Single" / "01 d.flac"]},
+              {"id": 3, "album": "Mine", "items": [lib / "Mine" / "01 e.flac"]}]  # fmt: skip
+    s = settings_for(tmp_path, beets_library=beets_lib(tmp_path / "library.db", albums), downloads_dir=dl)
+    w = scan(s)
+    r = rows(w.conn)
+    local = {i: [c["path"] for c in r[i]["candidates"] if c["kind"] == "local"] for i in (1, 2, 3)}
+    # the release's scans beside the disc's folder, none of another disc's or album's, nor the downloads root's
+    assert local[1] == ["@source/Covers/back.png", "@source/Covers/front.png"]
+    assert local[2] == ["@source/cover.png"] and local[3] == []
+    assert all(c.get("source") for c in r[1]["candidates"] if c["kind"] == "local")
+    client = TestClient(create_app(s))
+    page = client.get("/covers?q=1").text
+    assert "torrent folder: Covers/front.png" in page
+    img_url = "/api/v1/covers/1/image/"
+    assert client.get(img_url + "%40source/Covers/front.png", params={"size": 200}).status_code == 200
+    for path, rule in (("%40source/%2E%2E/%2E%2E/2005 - Two/Covers/two.png", "outside-folder"),
+                       ("%40source/%2E%2E/%2E%2E/%2E%2E/%2E%2E/loose.png", "outside-folder"),
+                       ("%40source/CD1/01 a.flac", "not-an-image")):  # fmt: skip
+        assert client.get(img_url + path).json()["rule"] == rule, path
+    assert client.get("/api/v1/covers/3/image/%40source/cover.png").json()["rule"] == "outside-folder"
+    # a square cut from the torrent's scan: the scan is read, never changed; the seeded file is not written
+    before = (front.read_bytes(), os.stat(front).st_mtime_ns)
+    v = client.get("/api/v1/covers/1").json()["version"]
+    res = client.post("/api/v1/covers/1/apply", json={"kind": "crop", "path": "@source/Covers/front.png",
+                                                      "box": [0, 0, 800, 800]},
+                      headers={"If-Match": str(v), "x-authentik-username": "alice"})  # fmt: skip
+    assert res.status_code == 200, res.text
+    assert w.run_once() == "done"
+    assert Image.open(lib / "One Bonus" / "cover.jpg").size == (800, 800)
+    assert (front.read_bytes(), os.stat(front).st_mtime_ns) == before
+    assert (release / "Bonus CD" / "01 b.flac").read_bytes() == b"bonus"
+    d = json.loads(rows(w.conn)[1]["decision"])
+    assert d["outcome"] == "applied" and d["result"]["not_embedded"] == {"files": 1, "why": "hard-linked", "seeded": 1}
+    # a SOURCE path on an album with no torrent folder is refused
+    v3 = client.get("/api/v1/covers/3").json()["version"]
+    res = client.post("/api/v1/covers/3/apply", json={"kind": "local", "path": "@source/cover.png"},
+                      headers={"If-Match": str(v3), "x-authentik-username": "alice"})  # fmt: skip
+    assert res.json()["rule"] == "outside-folder"

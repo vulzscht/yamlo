@@ -423,10 +423,11 @@ def register(app: FastAPI, settings, status, who) -> None:
 
         c = conn()
         try:
-            folder = row_of(c, album_id)["path"]
+            row = row_of(c, album_id)
         finally:
             c.close()
-        pa, pb = covers.inside(folder, a), covers.inside(folder, b)
+        folder, source = row["path"], covers.source_in(row)
+        pa, pb = covers.at(folder, source, a), covers.at(folder, source, b)
         if pa == pb:
             raise Refused("bad-choice", "two different images are joined", 422)
         try:
@@ -449,14 +450,15 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     @app.get("/api/v1/covers/{album_id}/image/{path:path}")
     def api_image(album_id: int, path: str, size: int | None = None, crop: str | None = None, turn: int = 0):
-        """An image under the album's folder; nothing outside it. turn: degrees
-        clockwise (a scan made on its side), before any crop."""
+        """An image under the album's folder (or, for an "@source/" path, the
+        torrent folder its files are seeded from); nothing outside them. turn:
+        degrees clockwise (a scan made on its side), before any crop."""
         c = conn()
         try:
-            folder = row_of(c, album_id)["path"]
+            row = row_of(c, album_id)
         finally:
             c.close()
-        target = covers.inside(folder, path)
+        target = covers.at(row["path"], covers.source_in(row), path)
         if crop not in (None, "left", "right"):
             raise Refused("bad-crop", "crop is left or right", 422)
         turn = covers.turn_of({"turn": turn})
