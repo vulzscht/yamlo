@@ -410,11 +410,13 @@ def test_a_file_the_first_pass_moved_with_no_log_is_found_where_its_folder_went(
         [["path", "size", "kind", "hash"], [src / "a.flac", 1, *audio_hash(str(lib / "01.flac"))],
          [src / "b.flac", 1, *audio_hash(str(lib / "02.flac"))]],
     )  # fmt: skip
-    tsv(st / "beets" / "moves.tsv", [[T0, "item_moved", src / "a.flac", lib / "01.flac", 1, "mb-u"]])
+    # a's move is logged, then beets renamed it (no log); b's move is not logged at all
+    tsv(st / "beets" / "moves.tsv", [[T0, "item_moved", src / "a.flac", lib / "a.flac", 99, "mb-u"]])
     items = [(1, lib / "01.flac", 1, 1, 1, 2), (2, lib / "02.flac", 1, 1, 2, 2)]
     beets(tmp_path / "library.db", [{"id": 1, "album": "U", "year": 2007, "mbid": "mb-u", "items": items}])
     r = audit.audit_artist(audit.Shared(db.open_db(s.app_db), s), ART)
     by = {os.path.basename(f["src"]): f for f in r["files"]}
+    assert (by["a.flac"]["place"], by["a.flac"]["item"], by["a.flac"].get("renamed")) == ("library", 1, True)
     assert (by["b.flac"]["place"], by["b.flac"]["item"], by["b.flac"].get("unlogged")) == ("library", 2, True)
 
 

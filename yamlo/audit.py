@@ -316,22 +316,27 @@ def _renamed(sh: Shared, files: list[dict], hashes: dict[str, tuple[str, str]]) 
     """A file not where the logs say: renamed in the library with no log (a
     re-number, a new match), or moved by the first pass with no line in the
     move log. The beets items no other file is at, in the folder it was moved
-    to (or, with no move logged, the folders its folder's other files went),
+    to (then, with no move logged, the folders its folder's other files went),
     are matched by the audio hash the manifest took."""
+    lost = defaultdict(list)
+    for f in files:
+        if f["place"] == "missing" and f.get("was") and os.path.isdir(os.path.dirname(f["was"])):
+            lost[os.path.dirname(f["was"])].append(f)
+    _match(sh, files, hashes, lost, renamed=True)
     went = defaultdict(set)
     for f in files:
         if f["place"] == "library":
             went[os.path.dirname(f["src"])].add(os.path.dirname(f["now"]))
     lost = defaultdict(list)
     for f in files:
-        if f["place"] != "missing":
-            continue
-        if f.get("was"):
-            if os.path.isdir(os.path.dirname(f["was"])):
-                lost[os.path.dirname(f["was"])].append(f)
-        else:
+        if f["place"] == "missing" and not f.get("was"):
             for d in sorted(went.get(os.path.dirname(f["src"]), ())):
                 lost[d].append(f)
+    _match(sh, files, hashes, lost, unlogged=True)
+
+
+def _match(sh: Shared, files: list[dict], hashes: dict[str, tuple[str, str]], lost: dict[str, list[dict]],
+           **how: bool) -> None:  # fmt: skip
     if not lost:
         return
     taken = {f["now"] for f in files if f["place"] == "library"}
@@ -348,7 +353,6 @@ def _renamed(sh: Shared, files: list[dict], hashes: dict[str, tuple[str, str]]) 
                 continue
             f = want.pop(got, None)
             if f is not None:
-                how = {"renamed": True} if f.get("was") else {"unlogged": True}
                 f.update(place="library", now=it["path"], album=it["album"], item=iid, **how)
                 taken.add(it["path"])
 
