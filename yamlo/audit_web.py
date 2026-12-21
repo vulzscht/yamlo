@@ -21,6 +21,15 @@ from .review import Refused
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
+# the findings column: missing files show in the places column already
+FINDING_WORDS = {
+    "card": lambda n: f"{n} review card{'s' if n > 1 else ''} disagree{'' if n > 1 else 's'}",
+    "incomplete": lambda n: f"{n} incomplete album{'s' if n > 1 else ''}",
+    "check": lambda n: "import check problems",
+    "leftovers": lambda n: "leftovers in the source",
+}
+
+
 class AuditBody(BaseModel):
     artist: str | None = None
 
@@ -58,7 +67,8 @@ def register(app: FastAPI, settings, status, who) -> None:
             ctx = listing(c)
         finally:
             c.close()
-        return TEMPLATES.TemplateResponse(request, "audit.html", {**ctx, "words": audit.WORDS})
+        words = {"words": audit.WORDS, "finding_words": FINDING_WORDS, "short": audit.SHORT}
+        return TEMPLATES.TemplateResponse(request, "audit.html", {**ctx, **words})
 
     @app.get("/audit/{artist}", response_class=HTMLResponse, include_in_schema=False)
     def audit_artist_page(request: Request, artist: str):
