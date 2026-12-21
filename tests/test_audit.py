@@ -289,6 +289,7 @@ def test_every_file_is_followed_to_where_it_is_now(tmp_path):
     assert inc == {2: "Box (2001): 2 of 3 discs (missing 3)", 3: "Split (2002): 1 of 2 tracks"}
     assert "parked" in kinds["leftovers"][0]["text"] and kinds["leftovers"][0]["folders"] == ["A - First", "Silver"]
     assert r["summary"]["worst"] == "missing"
+    assert list(r["summary"]["places"]) == [k for k in audit.WORDS if k in r["summary"]["places"]]
 
 
 def test_the_task_writes_only_app_db_and_the_pages_show_it(tmp_path):
@@ -304,7 +305,7 @@ def test_the_task_writes_only_app_db_and_the_pages_show_it(tmp_path):
 
     client = TestClient(create_app(s))
     page = client.get("/audit").text
-    assert ART in page and "missing" in page
+    assert ART in page and "missing" in page and "2 incomplete albums" in page and "2 review cards disagree" in page
     page = client.get(f"/audit/{ART}").text
     assert "MISSING 1 of 1" in page and "card says problems" in page and "leftovers only" in page
     j = client.get(f"/api/v1/audit/{ART}").json()
@@ -362,3 +363,12 @@ def test_a_file_renamed_in_the_library_with_no_log_is_found_by_its_audio_hash(tm
     r = audit.audit_artist(audit.Shared(db.open_db(s.app_db), s), ART)
     now = {os.path.basename(f["src"]): (f["place"], os.path.basename(f["now"]), f.get("renamed")) for f in r["files"]}
     assert now == {"a.flac": ("library", "01-02.flac", True), "b.flac": ("library", "01-01.flac", True)}
+
+
+def test_leftovers_of_an_artist_freed_by_an_earlier_tool_say_so(tmp_path):
+    s, _ = world(tmp_path)
+    conn = db.open_db(s.app_db)
+    conn.execute("UPDATE artists SET status = 'freed' WHERE name = ?", (ART,))
+    r = audit.audit_artist(audit.Shared(conn, s), ART)
+    text = next(f["text"] for f in r["findings"] if f["kind"] == "leftovers")
+    assert "freed by an earlier tool" in text and "has not run" not in text

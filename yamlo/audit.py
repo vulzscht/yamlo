@@ -59,6 +59,10 @@ WORDS = {
     "image": "a cue image; its tracks are in the library",
     "missing": "MISSING",
 }
+# the same, short (the list of artists)
+SHORT = {"library": "library", "library-folder": "not in beets", "review": "review", "quarantine": "quarantine",
+         "deleted": "deleted", "alac-twin": "ALAC twin", "source": "source", "image": "cue image",
+         "missing": "MISSING"}  # fmt: skip
 # the findings, worst first
 SEVERITY = ("missing", "card", "incomplete", "check", "leftovers")
 
@@ -522,16 +526,19 @@ def audit_artist(sh: Shared, artist: str) -> dict:
         how = (
             f"free-originals ran (delete {freed['id']}, {freed['ran_at']})"
             if freed
+            else "the originals were freed by an earlier tool (the artist is freed)"
+            if a.get("status") == "freed"
             else f"free-originals has not run (the artist is {a.get('status') or 'not in the queue'})"
         )
         findings.append({"kind": "leftovers", "folders": [d["name"] for d in only_left],
                          "text": f"{len(only_left)} source folder(s) hold no audio, only "
                                  + ", ".join(f"{v} {k}" for k, v in exts.most_common()) + f"; {how}"})  # fmt: skip
 
-    counts = Counter(f["place"] for f in files)
+    n = Counter(f["place"] for f in files)
+    counts = {k: n[k] for k in WORDS if n.get(k)}  # in one order on every page
     kinds = Counter(x["kind"] for x in findings)
     worst = next((k for k in SEVERITY if kinds.get(k)), "")
-    summary = {"files": len(files), "places": dict(counts), "folders": len(folders),
+    summary = {"files": len(files), "places": counts, "folders": len(folders),
                "folder_status": dict(Counter(d["status"] for d in folders)), "findings": dict(kinds),
                "worst": worst, "source": root,
                "artist_status": sh.artists.get(artist, {}).get("status", "")}  # fmt: skip

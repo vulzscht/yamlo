@@ -11,7 +11,7 @@
       :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
     }
     body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
-    main { max-width: 1100px; margin: 0 auto; }
+    main { max-width: 1300px; margin: 0 auto; }
     h1 { font-size: 22px; margin: 0 0 4px; }
     .muted { color: var(--muted); }
     .bad { color: var(--bad); } .ok { color: var(--ok); } .warn { color: var(--warn); }
@@ -21,6 +21,7 @@
     button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
+    .nowrap { white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -30,6 +31,7 @@
   {{ how([
   "Each artist's files end in one place: <b>in the library</b> (beets has them), <b>waiting in review</b> (still in the inbox), <b>left in the source</b>, <b>deleted</b> (by a delete that ran), <b>in quarantine</b>, or <b>MISSING</b> (none of these).",
   "Artists with something to look at come first: MISSING files, then review cards that disagree with their files, then library albums missing discs or tracks, then the import check's findings, then leftovers in the source.",
+  "In the list: <b>library</b>, <b>review</b> (waiting in review), <b>source</b> (left in the source), <b>ALAC twin</b> (removed beside its FLAC), <b>cue image</b> (an image whose tracks were imported), <b>not in beets</b> (in the library folder only).",
   "Open an artist for its release folders, one status each, and every file's way.",
   "<b>Audit all</b> or <b>audit again</b> queues an audit task; it also runs once a day."],
   note="The audit only reads.") }}
@@ -41,9 +43,10 @@
       <td><a href="/audit/{{ r.artist|urlencode }}">{{ r.artist }}</a>{% if r.artist_status %} <span class="muted">({{ r.artist_status }})</span>{% endif %}</td>
       <td class="{{ 'bad' if r.worst in ('missing', 'card') else ('warn' if r.worst else 'ok') }}">{{ r.worst or "clean" }}</td>
       <td>{{ r.files }}</td>
-      <td>{% for k, v in (r.places or {}).items() %}<span class="{{ 'bad' if k == 'missing' else '' }}">{{ v }} {{ words[k] }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</td>
-      <td>{% for k, v in (r.findings or {}).items() %}{{ v }} {{ k }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
-      <td class="muted">{{ r.updated[:16].replace("T", " ") }}</td>
+      {% set places = r.places or {} %}{% set fk = r.findings or {} %}
+      <td>{% for k in words if places.get(k) %}<span class="{{ 'bad' if k == 'missing' else '' }}">{{ places[k] }} {{ short[k] }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</td>
+      <td>{% for k in ("card", "incomplete", "check", "leftovers") if fk.get(k) %}{{ finding_words[k](fk[k]) }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+      <td class="muted nowrap">{{ r.updated[:16].replace("T", " ") }}</td>
       <td><button data-artist="{{ r.artist }}">audit again</button></td>
     </tr>
     {% endfor %}

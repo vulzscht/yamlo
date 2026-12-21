@@ -44,7 +44,7 @@
   {% else %}
     {% set s = a.summary %}
     <p>{{ s.files }} audio files in {{ s.folders }} source folders:
-      {% for k, v in s.places.items() %}<span class="{{ 'bad' if k == 'missing' else '' }}">{{ v }} {{ words[k] }}</span>{% if not loop.last %} · {% endif %}{% endfor %}
+      {% for k in words if s.places.get(k) %}<span class="{{ 'bad' if k == 'missing' else '' }}">{{ s.places[k] }} {{ words[k] }}</span>{% if not loop.last %} · {% endif %}{% endfor %}
       {% if s.artist_status %}<span class="muted"> · the artist is {{ s.artist_status }} in the queue</span>{% endif %}</p>
     <h2>Findings ({{ a.findings|length }})</h2>
     {% if a.findings %}
