@@ -197,6 +197,16 @@ MIGRATIONS = [
         last_run TEXT
     );
     """,
+    # 7: where every imported file is now, per artist (audit)
+    """
+    CREATE TABLE audits (
+        artist TEXT PRIMARY KEY,
+        summary TEXT NOT NULL DEFAULT '{}',
+        trail TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1,
+        updated TEXT NOT NULL
+    );
+    """,
 ]
 
 

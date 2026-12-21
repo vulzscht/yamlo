@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
+    audit,
     covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
@@ -48,6 +49,7 @@ log = logging.getLogger("yamlo.worker")
 # the settings let it run)
 SCHEDULES = {
     "intake": (intake.KIND, intake.SCHEDULE_MINUTES, intake.configured),
+    "audit": (audit.KIND, audit.SCHEDULE_MINUTES, audit.configured),
 }
 
 

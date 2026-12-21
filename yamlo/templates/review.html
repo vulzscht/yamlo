@@ -187,6 +187,7 @@
 {% endmacro %}
 
   <h1>Review{% if artist is not none %}: {{ artist or "(no artist folder)" }}{% endif %}</h1>
+  {% if artist %}<p class="muted"><a href="/audit/{{ artist|urlencode }}">Where {{ artist }}'s files are now</a>: the audit, per source folder</p>{% endif %}
   <div class="muted"><a href="/">yamlo</a> · <a href="/review">all artists</a> · {{ totals.total }} cards
     {%- for g, n in totals.groups.items() %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endfor %}</div>
   {{ how([
@@ -237,7 +238,7 @@
   <h2>{{ shown.total }} cards{% if group or kind or q %} in this filter{% endif %}{% if pages > 1 %} · page {{ page }} of {{ pages }}{% endif %}</h2>
   {% set last = namespace(artist=None) %}
   {% for u in units %}
-    {% if artist is none and u[0].artist_folder != last.artist %}{% set last.artist = u[0].artist_folder %}<h2><a href="/review{{ qs(a=u[0].artist_folder) }}">{{ u[0].artist_folder or "(none)" }}</a></h2>{% endif %}
+    {% if artist is none and u[0].artist_folder != last.artist %}{% set last.artist = u[0].artist_folder %}<h2><a href="/review{{ qs(a=u[0].artist_folder) }}">{{ u[0].artist_folder or "(none)" }}</a>{% if u[0].artist_folder %} <a class="muted" style="font-size: 13px; font-weight: normal" href="/audit/{{ u[0].artist_folder|urlencode }}">where its files are</a>{% endif %}</h2>{% endif %}
     {% if u[0].set %}
       <section class="set">
         <div class="muted">One set of {{ u[0].set|length }} disc folders: {% for s in u[0].set %}{{ s.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if u|length < u[0].set|length %} ({{ u|length }} in this filter){% endif %}. A set is picked on one release; the import takes the discs together.</div>

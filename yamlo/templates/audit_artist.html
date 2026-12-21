@@ -1,0 +1,111 @@
+{% from "_how.html" import how -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo audit: {{ a.artist }}</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --warn: #b54708; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 22px 0 6px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); } .ok { color: var(--ok); } .warn { color: var(--warn); }
+    ul.findings { padding-left: 20px; } ul.findings li { margin: 4px 0; }
+    details.folder { border-bottom: 1px solid var(--line); padding: 6px 0; }
+    details.folder > summary { cursor: pointer; display: grid; grid-template-columns: minmax(240px, 2fr) minmax(200px, 2fr) 3fr; gap: 12px; }
+    details.folder > summary::-webkit-details-marker { display: none; }
+    .small { font-size: 13px; }
+    table { border-collapse: collapse; width: 100%; margin: 6px 0 8px; font-size: 13px; }
+    td, th { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; word-break: break-all; }
+    th { color: var(--muted); font-weight: 600; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    a { color: inherit; }
+    @media (max-width: 760px) { details.folder > summary { grid-template-columns: 1fr; gap: 2px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Audit: {{ a.artist }}</h1>
+  <p class="muted"><a href="/audit">audit</a> · <a href="/review?a={{ a.artist|urlencode }}">review cards</a>
+  {% if a.updated %} · audited {{ a.updated[:16].replace("T", " ") }}{% endif %}
+  · <button id="again">audit again</button> <span id="msg"></span></p>
+  {{ how([
+  "Every audio file the import started from (its manifest), followed through the moves into the inbox and the library, the deletes that ran and the quarantine, to where it is now.",
+  "<b>Findings</b> first: what needs a look. Then each release folder of the artist's source folder with one status; open it for its files.",
+  "A review card's own status is shown as <i>card says</i>: when it disagrees with where the files are, the files are right."],
+  note="Paths: library ones under the library folder, inbox ones under the inbox, source ones under " ~ source ~ ".") }}
+  {% if not a.summary %}
+    <p class="muted">Not audited yet.</p>
+  {% else %}
+    {% set s = a.summary %}
+    <p>{{ s.files }} audio files in {{ s.folders }} source folders:
+      {% for k, v in s.places.items() %}<span class="{{ 'bad' if k == 'missing' else '' }}">{{ v }} {{ words[k] }}</span>{% if not loop.last %} · {% endif %}{% endfor %}
+      {% if s.artist_status %}<span class="muted"> · the artist is {{ s.artist_status }} in the queue</span>{% endif %}</p>
+    <h2>Findings ({{ a.findings|length }})</h2>
+    {% if a.findings %}
+    <ul class="findings">
+      {% for f in a.findings %}
+      <li class="{{ 'bad' if f.kind == 'missing' or (f.kind == 'card' and not f.label) else 'warn' }}"><b>{{ f.label or {"missing": "missing", "card": "card disagrees", "incomplete": "incomplete album", "check": "import check", "leftovers": "leftovers"}[f.kind] }}</b>:
+        <span style="color: var(--fg)">{{ f.text }}</span>
+        {% if f.kind == "incomplete" %} <a class="small" href="/covers?q={{ f.album }}">album {{ f.album }}</a> <span class="muted small">{{ rel(f.folder, lib) }}</span>{% endif %}
+        {% if f.kind == "card" %} <a class="small" href="/review?a={{ a.artist|urlencode }}">card</a>{% if f.album %} · <a class="small" href="/covers?q={{ f.album }}">album {{ f.album }}</a>{% endif %}{% endif %}
+        {% if f.kind == "leftovers" %} <span class="muted small">({{ f.folders[:8]|join(", ") }}{% if f.folders|length > 8 %}, …{% endif %})</span>{% endif %}
+        {% if f.files %}<details class="small"><summary class="muted">{{ f.files|length }} file(s)</summary>{% for p in f.files %}<div>{{ rel(p, source) }}</div>{% endfor %}</details>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="ok">Nothing to look at.</p>{% endif %}
+    <h2>Source folders ({{ a.folders|length }})</h2>
+    {% for d in a.folders %}
+    <details class="folder">
+      <summary>
+        <span><b>{{ d.name }}</b>{% if d.split %} <span class="muted small">· {{ d.split }} image(s) split into tracks</span>{% endif %}</span>
+        <span class="{{ 'bad' if d.status.startswith('MISSING') else ('ok' if d.status == 'in the library' else '') }}">{{ d.status }}</span>
+        <span class="small">
+          {% for al in d.albums %}<div>library: <a href="/covers?q={{ al.id }}">{{ rel(al.folder, lib) or al.name }}</a></div>{% endfor %}
+          {% for c in d.cards %}<div>review: <a href="/review?a={{ a.artist|urlencode }}">{{ c.name }}</a> <span class="muted">(card says {{ c.status }})</span></div>{% endfor %}
+          {% if d.leftovers.audio %}<div class="warn">{{ d.leftovers.audio|length }} audio file(s) the import never saw</div>{% endif %}
+          {% if d.leftovers.other %}<div class="muted">left in the source: {% for k, v in d.leftovers.other.items() %}{{ v }} {{ k }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+        </span>
+      </summary>
+      {% set fs = by_folder.get(d.name, []) %}
+      {% if fs %}
+      <table>
+        <tr><th>File (in the source)</th><th>Now</th><th>Where</th></tr>
+        {% for f in fs %}
+        <tr>
+          <td>{{ rel(f.src, source ~ "/" ~ d.name, source) }}</td>
+          <td class="{{ 'bad' if f.place == 'missing' else ('ok' if f.place == 'library' else '') }}">{{ words[f.place] }}{% if f.card %} <span class="muted">(card says {{ cards.get(f.card, "?") }})</span>{% endif %}{% if f.delete %} <span class="muted">(delete {{ f.delete }}, {{ f.kind }}, {{ (f.at or "")[:10] }})</span>{% endif %}{% if f.renamed %} <span class="muted">(renamed in the library with no log; found by its audio)</span>{% endif %}{% if f.converted %} <span class="muted">(converted, same name; no log)</span>{% endif %}{% if f.swapped %} <span class="muted">(swapped for its FLAC twin)</span>{% endif %}{% if f.check %} <span class="warn">check: {{ f.check }}</span>{% endif %}</td>
+          <td>{% if f.now %}{{ rel(f.now, lib, inbox, source) }}{% elif f.was %}<span class="muted">was {{ rel(f.was, lib) }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% if d.leftovers.audio %}<div class="small warn">never in the manifest: {{ d.leftovers.audio|join(", ") }}</div>{% endif %}
+      {% endif %}
+    </details>
+    {% endfor %}
+  {% endif %}
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  document.getElementById("again").onclick = async () => {
+    msg.textContent = "queueing…";
+    const r = await fetch("/api/v1/audit", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ artist: {{ a.artist|tojson }} }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { msg.textContent = j.detail || r.status; msg.className = "bad"; return; }
+    msg.textContent = `queued (task ${j.task}); the page reloads when it is done`; msg.className = "muted";
+    for (;;) {
+      await new Promise(ok => setTimeout(ok, 3000));
+      const t = await fetch(`/api/v1/tasks/${j.task}`).then(x => x.json()).catch(() => null);
+      if (t && !["queued", "running"].includes(t.state)) { location.reload(); return; }
+    }
+  };
+</script>
+</body>
+</html>
