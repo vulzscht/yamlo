@@ -372,3 +372,91 @@ def test_leftovers_of_an_artist_freed_by_an_earlier_tool_say_so(tmp_path):
     r = audit.audit_artist(audit.Shared(conn, s), ART)
     text = next(f["text"] for f in r["findings"] if f["kind"] == "leftovers")
     assert "freed by an earlier tool" in text and "has not run" not in text
+
+
+def test_a_flac_swapped_in_for_its_imported_alac_twin_is_the_flacs(tmp_path):
+    s = settings_for(tmp_path, beets_library=tmp_path / "library.db")
+    src, lib, st = tmp_path / "music" / ART / "T", tmp_path / "library" / ART / "2006 - T", tmp_path / "work" / ART
+    tsv(
+        st / "beets" / "manifest.tsv",
+        [
+            ["path", "size", "kind", "hash"],
+            [src / "01.m4a", 1, "mdat", "m"],
+            [src / "01 - x.flac", 1, "flac-md5", "abc"],
+        ],
+    )
+    tsv(st / "beets" / "moves.tsv", [[T0, "item_moved", src / "01.m4a", lib / "01.m4a", 1, "mb-t"]])
+    tsv(st / "alac-twins.tsv", [[T1, "swapped", lib / "01.m4a", lib / "01.flac", "MD5=ABC"]])
+    put(lib / "01.flac")
+    beets(tmp_path / "library.db", [{"id": 1, "album": "T", "year": 2006, "mbid": "mb-t",
+                                     "items": [(1, lib / "01.flac", 1, 1, 1, 1)]}])  # fmt: skip
+    r = audit.audit_artist(audit.Shared(db.open_db(s.app_db), s), ART)
+    by = {os.path.basename(f["src"]): f for f in r["files"]}
+    assert (by["01 - x.flac"]["place"], by["01 - x.flac"]["now"], by["01 - x.flac"]["item"]) == (
+        "library", str(lib / "01.flac"), 1)  # fmt: skip
+    assert (by["01.m4a"]["place"], by["01.m4a"]["now"], "item" in by["01.m4a"]) == (
+        "alac-twin", str(lib / "01.m4a"), False)  # fmt: skip
+
+
+@needs_audio
+def test_a_file_the_first_pass_moved_with_no_log_is_found_where_its_folder_went(tmp_path):
+    s = settings_for(tmp_path, beets_library=tmp_path / "library.db")
+    src, lib, st = tmp_path / "music" / ART / "U", tmp_path / "library" / ART / "2007 - U", tmp_path / "work" / ART
+    lib.mkdir(parents=True)
+    for name, freq in (("01.flac", 440), ("02.flac", 880)):
+        fixtures.tone(lib / name, 1, freq, ["-c:a", "flac"])
+    tsv(
+        st / "beets" / "manifest.tsv",
+        [["path", "size", "kind", "hash"], [src / "a.flac", 1, *audio_hash(str(lib / "01.flac"))],
+         [src / "b.flac", 1, *audio_hash(str(lib / "02.flac"))]],
+    )  # fmt: skip
+    tsv(st / "beets" / "moves.tsv", [[T0, "item_moved", src / "a.flac", lib / "01.flac", 1, "mb-u"]])
+    items = [(1, lib / "01.flac", 1, 1, 1, 2), (2, lib / "02.flac", 1, 1, 2, 2)]
+    beets(tmp_path / "library.db", [{"id": 1, "album": "U", "year": 2007, "mbid": "mb-u", "items": items}])
+    r = audit.audit_artist(audit.Shared(db.open_db(s.app_db), s), ART)
+    by = {os.path.basename(f["src"]): f for f in r["files"]}
+    assert (by["b.flac"]["place"], by["b.flac"]["item"], by["b.flac"].get("unlogged")) == ("library", 2, True)
+
+
+def test_copies_dropped_for_a_split_cue_image_are_replaced_in_the_inbox_and_the_library(tmp_path):
+    s = settings_for(tmp_path, beets_library=tmp_path / "library.db")
+    src, lib, inbox, st = (tmp_path / x / ART for x in ("music", "library", "inbox", "work"))
+    S = lambda *p: str(src.joinpath(*p))  # noqa: E731
+    tsv(
+        st / "beets" / "manifest.tsv",
+        [["path", "size", "kind", "hash"]]
+        + [[S(d, n), 1, "mdat", n] for d in ("V", "W") for n in ("01 v - a.m4a", "02 v - b.m4a")]
+        + [[S("V", "V.ape"), 1, "ape", "v"], [S("W", "W.ape"), 1, "ape", "w"], [S("X", "01.m4a"), 1, "mdat", "x"],
+           [S("X", "02.m4a"), 1, "mdat", "y"], [S("X", "X.ape"), 1, "ape", "z"]],
+    )  # fmt: skip
+    for d in ("V", "W", "X"):
+        tsv(st / "parked.tsv", [[T0, "album", S(d), str(inbox / d)]])
+    # V: split in the inbox, the tracks waiting there; the copies and the image gone
+    put(inbox / "V" / "V.cue")
+    put(inbox / "V" / "01 - a.flac")
+    put(inbox / "V" / "02 - b.flac")
+    # W: split in the inbox, the tracks imported, the image in the album's rip/
+    put(lib / "2008 - W" / "rip" / "W.cue")
+    for n in ("01 a.flac", "02 b.flac"):
+        put(lib / "2008 - W" / n)
+        tsv(st / "beets" / "moves.tsv", [[T1, "item_moved", str(inbox / "W" / n), str(lib / "2008 - W" / n), 9, "x"]])
+    # X: split, but one track short of the copies that are gone: still MISSING
+    put(inbox / "X" / "X.cue")
+    put(inbox / "X" / "01 - a.flac")
+    beets(tmp_path / "library.db", [])
+    r = audit.audit_artist(audit.Shared(db.open_db(s.app_db), s), ART)
+    place = {os.path.relpath(f["src"], src): (f["place"], os.path.basename(f["now"])) for f in r["files"]}
+    assert place == {
+        "V/01 v - a.m4a": ("replaced", "V"),
+        "V/02 v - b.m4a": ("replaced", "V"),
+        "V/V.ape": ("image", "V.cue"),
+        "W/01 v - a.m4a": ("replaced", "2008 - W"),
+        "W/02 v - b.m4a": ("replaced", "2008 - W"),
+        "W/W.ape": ("image", "W.cue"),
+        "X/01.m4a": ("missing", ""),
+        "X/02.m4a": ("missing", ""),
+        "X/X.ape": ("image", "X.cue"),
+    }
+    assert {d["name"]: d["status"] for d in r["folders"]}[
+        "V"
+    ] == "2 replaced by a cue image's tracks, 1 a cue image, split into tracks"

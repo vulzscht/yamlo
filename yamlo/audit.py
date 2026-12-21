@@ -19,8 +19,20 @@ and app.db's deletes that ran, the review cards, and beets' library.db.
 
 Each file ends in one place: in the library (beets has it), in the library
 folder but not in beets, waiting in review, in quarantine, deleted, removed
-as an ALAC twin, left in the source, a cue image whose tracks were imported
-(its .cue in the album's rip/), or MISSING (none of these: the alarm).
+as an ALAC twin, left in the source, a cue image split into tracks (its .cue
+in the album's rip/ or beside the tracks in the inbox), a copy replaced by
+such an image's tracks, or MISSING (none of these: the alarm).
+
+Some steps left no log; the audit finds their files by their audio:
+- a library file renamed, or moved by the first pass with no line in
+  moves.tsv: matched by the manifest's audio hash among the beets items in
+  the folder it was moved to, or the folders its folder's other files went;
+- an ALAC swapped in the library for its FLAC twin, both in the manifest:
+  the library FLAC is the FLAC's (the swap logged its audio MD5), the ALAC
+  was removed as a twin;
+- a cue image split into tracks in the inbox or the library, its folder's
+  other audio (an ALAC rip of the same release) removed: the image's folder
+  holds exactly as many tracks as the copies that are gone.
 Files are grouped by their release folder under the artist's source folder;
 each folder gets one plain status. Findings: missing files, library albums
 missing discs or tracks, review cards whose status disagrees with where
@@ -56,13 +68,14 @@ WORDS = {
     "deleted": "deleted",
     "alac-twin": "removed as an ALAC twin",
     "source": "left in the source",
-    "image": "a cue image; its tracks are in the library",
+    "image": "a cue image, split into tracks",
+    "replaced": "replaced by a cue image's tracks",
     "missing": "MISSING",
 }
 # the same, short (the list of artists)
 SHORT = {"library": "library", "library-folder": "not in beets", "review": "review", "quarantine": "quarantine",
          "deleted": "deleted", "alac-twin": "ALAC twin", "source": "source", "image": "cue image",
-         "missing": "MISSING"}  # fmt: skip
+         "replaced": "replaced by image", "missing": "MISSING"}  # fmt: skip
 # the findings, worst first
 SEVERITY = ("missing", "card", "incomplete", "check", "leftovers")
 
@@ -95,7 +108,9 @@ class Shared:
         self.quarantine = [(r[2], r[3]) for r in read_tsv(os.path.join(self.work, "doubles", "quarantined.tsv"))
                            if len(r) >= 4 and r[1] == "album"]  # fmt: skip
         self.rematch = self._rematch()
-        self.twins, self.swapped = _twins(glob.glob(os.path.join(glob.escape(self.work), "alac-twins*.tsv")))
+        self.twins, self.swapped, self.swap_md5 = _twins(
+            glob.glob(os.path.join(glob.escape(self.work), "alac-twins*.tsv"))
+        )
         # an earlier tool's gathers, for every artist: time, new, old
         self.gathered = [(r[0], "gather", r[1], r[2]) for r in read_tsv(os.path.join(self.work, "gathered.tsv"))
                          if len(r) == 3]  # fmt: skip
@@ -171,11 +186,14 @@ class Shared:
         return None
 
 
-def _twins(paths: list[str]) -> tuple[set[str], dict[str, str]]:
-    """The ALACs the logs say were deleted beside a FLAC, and the library
-    ALACs swapped for their FLAC twin ({ALAC: FLAC})."""
+def _twins(paths: list[str]) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """The ALACs the logs say were deleted beside a FLAC, the library ALACs
+    swapped for their FLAC twin ({ALAC: FLAC}), and the audio MD5 each swap
+    logged ({ALAC: md5})."""
     rows = [r for p in paths for r in read_tsv(p) if len(r) >= 4]
-    return {r[2] for r in rows if r[1] == "deleted"}, {r[2]: r[3] for r in rows if r[1] == "swapped"}
+    swaps = [r for r in rows if r[1] == "swapped"]
+    md5 = {r[2]: r[4].removeprefix("MD5=").strip().lower() for r in swaps if len(r) > 4 and r[4].startswith("MD5=")}
+    return {r[2] for r in rows if r[1] == "deleted"}, {r[2]: r[3] for r in swaps}, md5
 
 
 def artists(settings) -> list[str]:
@@ -249,8 +267,8 @@ def place_of(sh: Shared, path: str, seen: list[str], moved: dict | None, twins: 
     if moved:
         dst = sh.follow(moved["to"])
         if dst not in sh.by_path and dst in swapped:
+            f.update(swapped=True, alac=dst)
             dst = sh.follow(swapped[dst])  # an ALAC swapped for its FLAC twin
-            f["swapped"] = True
         iid = sh.by_path.get(dst)
         if iid is None and moved.get("item") in sh.items and os.path.exists(sh.items[moved["item"]]["path"]):
             iid = moved["item"]  # beets moved it since (a rename, a new album artist)
@@ -278,19 +296,48 @@ def place_of(sh: Shared, path: str, seen: list[str], moved: dict | None, twins: 
     return {"place": "missing", "now": "", **f}
 
 
+def _swapped(files: list[dict], hashes: dict[str, tuple[str, str]], md5s: dict[str, str]) -> None:
+    """An ALAC imported, then swapped in the library for its FLAC twin: when
+    that FLAC is in the manifest too (the audio MD5 the swap logged), the
+    library FLAC is that file's, and the ALAC was removed as a twin."""
+    lost = {h: f for f in files if f["place"] == "missing"
+            for kind, h in [hashes.get(f["src"], ("", ""))] if kind == "flac-md5"}  # fmt: skip
+    for f in files:
+        twin = lost.pop(md5s.get(f.get("alac", ""), ""), None) if f.get("swapped") else None
+        if twin is None:
+            continue
+        twin.update(place="library", now=f["now"], album=f.get("album"), item=f.get("item"), twin_of=f["src"])
+        f.update(place="alac-twin", now=f["alac"])
+        f.pop("album", None)
+        f.pop("item", None)
+
+
 def _renamed(sh: Shared, files: list[dict], hashes: dict[str, tuple[str, str]]) -> None:
-    """A file whose library path is gone while its folder is there: renamed
-    with no log (a re-number, a new match). The folder's files no other file
-    is at are matched by the audio hash the manifest took."""
+    """A file not where the logs say: renamed in the library with no log (a
+    re-number, a new match), or moved by the first pass with no line in the
+    move log. The beets items no other file is at, in the folder it was moved
+    to (or, with no move logged, the folders its folder's other files went),
+    are matched by the audio hash the manifest took."""
+    went = defaultdict(set)
+    for f in files:
+        if f["place"] == "library":
+            went[os.path.dirname(f["src"])].add(os.path.dirname(f["now"]))
     lost = defaultdict(list)
     for f in files:
-        if f["place"] == "missing" and f.get("was") and os.path.isdir(os.path.dirname(f["was"])):
-            lost[os.path.dirname(f["was"])].append(f)
+        if f["place"] != "missing":
+            continue
+        if f.get("was"):
+            if os.path.isdir(os.path.dirname(f["was"])):
+                lost[os.path.dirname(f["was"])].append(f)
+        else:
+            for d in sorted(went.get(os.path.dirname(f["src"]), ())):
+                lost[d].append(f)
     if not lost:
         return
     taken = {f["now"] for f in files if f["place"] == "library"}
     for d, fs in lost.items():
-        want = {hashes[f["src"]]: f for f in fs if hashes.get(f["src"], ("error",))[0] not in ("error", "empty")}
+        want = {hashes[f["src"]]: f for f in fs if f["place"] == "missing"
+                and hashes.get(f["src"], ("error",))[0] not in ("error", "empty")}  # fmt: skip
         for iid in sh.by_dir.get(d, []):
             it = sh.items[iid]
             if it["path"] in taken or not want or not os.path.exists(it["path"]):
@@ -301,7 +348,8 @@ def _renamed(sh: Shared, files: list[dict], hashes: dict[str, tuple[str, str]]) 
                 continue
             f = want.pop(got, None)
             if f is not None:
-                f.update(place="library", now=it["path"], album=it["album"], item=iid, renamed=True)
+                how = {"renamed": True} if f.get("was") else {"unlogged": True}
+                f.update(place="library", now=it["path"], album=it["album"], item=iid, **how)
                 taken.add(it["path"])
 
 
@@ -328,18 +376,39 @@ def _converted(sh: Shared, files: list[dict], seens: dict[str, list[str]]) -> No
 
 def _images(files: list[dict], seens: dict[str, list[str]], moved_dirs: dict[str, set[str]]) -> None:
     """A missing file whose .cue went into the rip/ of an album the files of
-    its folder were moved into: a cue image split into tracks (in the source
-    or later in the inbox) whose tracks were imported; no log says where the
-    image itself went."""
+    its folder were moved into, or is still in a folder it was in (split in
+    the inbox, the tracks waiting there): a cue image split into tracks; no
+    log says where the image itself went."""
     for f in files:
         if f["place"] != "missing":
             continue
         stem = os.path.splitext(os.path.basename(f["src"]))[0]
         dirs = {d for p in seens[f["src"]] for d in moved_dirs.get(os.path.dirname(p), ())}
-        for d in sorted(dirs):
-            cue = os.path.join(d, "rip", stem + ".cue")
-            if os.path.exists(cue):
-                f.update(place="image", now=cue)
+        cues = [os.path.join(d, "rip", stem + ".cue") for d in sorted(dirs)]
+        cues += [os.path.join(os.path.dirname(p), stem + ".cue") for p in reversed(seens[f["src"]])]
+        cue = next((c for c in cues if os.path.exists(c)), None)
+        if cue:
+            f.update(place="image", now=cue)
+
+
+def _replaced(files: list[dict]) -> None:
+    """The other audio of a folder whose cue image was split into tracks, gone
+    with no log (an ALAC rip of the same release, dropped for the image's
+    tracks): replaced, when the image's folder (the album folder above its
+    rip/) holds exactly as many tracks no other file is at as are gone."""
+    taken = {f["now"] for f in files if f["now"]}
+    by_dir: dict[str, list[dict]] = defaultdict(list)
+    for f in files:
+        by_dir[os.path.dirname(f["src"])].append(f)
+    for fs in by_dir.values():
+        lost = [f for f in fs if f["place"] == "missing"]
+        for img in [f for f in fs if f["place"] == "image"] if lost else []:
+            d = os.path.dirname(img["now"])
+            d = os.path.dirname(d) if os.path.basename(d) == "rip" else d
+            tracks = [n for n in os.listdir(d) if ext_of(n) in AUDIO_EXTS and os.path.join(d, n) not in taken]
+            if len(tracks) == len(lost):
+                for f in lost:
+                    f.update(place="replaced", now=d, image=img["src"])
                 break
 
 
@@ -406,8 +475,8 @@ def audit_artist(sh: Shared, artist: str) -> dict:
     gathered = [(op, new, old) for _, op, new, old in sorted(own + sh.gathered, key=lambda r: r[0])]
     moves = _moves(os.path.join(st, "beets", "moves.tsv"))
     undone = {r[2]: r[0] for r in read_tsv(os.path.join(st, "undone.tsv")) if len(r) >= 4}
-    gone, swapped = _twins(glob.glob(os.path.join(glob.escape(st), "alac-twins*.tsv")))
-    twins, swapped = sh.twins | gone, {**sh.swapped, **swapped}
+    gone, swapped, md5 = _twins(glob.glob(os.path.join(glob.escape(st), "alac-twins*.tsv")))
+    twins, swapped, swap_md5 = sh.twins | gone, {**sh.swapped, **swapped}, {**sh.swap_md5, **md5}
     checked = {r[0]: r[2] for r in read_tsv(os.path.join(st, "beets", "check.tsv")) if len(r) >= 3 and r[0] != "source"}
     root = _source_root(sh.settings, artist, man)
 
@@ -428,14 +497,17 @@ def audit_artist(sh: Shared, artist: str) -> dict:
         f["folder"] = _folder_of(path, root)
         files.append(f)
 
-    _renamed(sh, files, {r[0]: (r[2], r[3]) for r in read_tsv(os.path.join(st, "beets", "manifest.tsv"))
-                         if len(r) >= 4 and r[0] != "path"})  # fmt: skip
+    hashes = {r[0]: (r[2], r[3]) for r in read_tsv(os.path.join(st, "beets", "manifest.tsv"))
+              if len(r) >= 4 and r[0] != "path"}  # fmt: skip
+    _swapped(files, hashes, swap_md5)
+    _renamed(sh, files, hashes)
     moved_dirs = defaultdict(set)
     for r in read_tsv(os.path.join(st, "beets", "moves.tsv")):
         if len(r) >= 4:
             moved_dirs[os.path.dirname(r[2])].add(os.path.dirname(r[3]))
     _images(files, seens, moved_dirs)
     _converted(sh, files, seens)
+    _replaced(files)
 
     # folders: every one in the manifest, and every one still in the source
     by_folder: dict[str, list[dict]] = defaultdict(list)
