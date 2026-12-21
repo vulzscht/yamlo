@@ -9,10 +9,14 @@ write would do and writes nothing; a request that makes a task takes an
                                               track artist or path
   GET  /api/v1/library/albums/{id}            one album: fields, folder,
                                               items with their tags and ids
-  POST /api/v1/library/albums/{id}/rematch    {"release"}: a `rematch` task;
-                                              dry_run: the album beside the
-                                              release (titles, lengths,
-                                              counts, discs), no task
+  POST /api/v1/library/albums/{id}/rematch    {"release"}: a `rematch` task
+                                              (a MusicBrainz release, or a
+                                              Discogs one: its link or
+                                              "discogs:<id>"); dry_run: the
+                                              album beside the release
+                                              (titles, lengths, counts,
+                                              discs) and `refused`, why the
+                                              task would refuse it; no task
   GET  /api/v1/split-albums                   the split-albums report
   POST /api/v1/library/albums/{id}/albumartist {"value"}: a `set-albumartist`
                                               task; dry_run: each item's
@@ -52,6 +56,7 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 class RematchBody(BaseModel):
     release: str
     dry_run: bool = False
+    keep_titles: bool = False  # a Discogs release: the track titles stay as they are
 
 
 class AlbumArtistBody(BaseModel):
@@ -123,20 +128,22 @@ def register(app: FastAPI, settings, status, who) -> None:
         tags files; extras stay with the album). dry_run: the diff."""
         rid = rematch.release_id(body.release)
         if not rid:
-            raise Refused("bad-release", "a MusicBrainz release id or release link", 422)
+            raise Refused("bad-release", "a MusicBrainz or Discogs release id or release link", 422)
         a = one(album_id)
         if dry_run or body.dry_run:
             try:
                 rel = rematch.fetch_release(settings, rid)
             except NetError as e:
-                raise Refused("musicbrainz-unreachable", f"MusicBrainz release {rid}: {e}", 502) from None
-            return {"dry_run": True, **rematch.diff(a, rel)}
+                where = "Discogs" if rematch.is_discogs(rid) else "MusicBrainz"
+                raise Refused(f"{where.lower()}-unreachable", f"{where} release {rid}: {e}", 502) from None
+            return {"dry_run": True, **rematch.diff(a, rel), "refused": rematch.refusal(settings, a)}
         c = conn()
         try:
 
             def create():
                 not_busy(c, album_id)
-                return rematch.queue(c, album_id, rid, who=who(request)), who(request)
+                opts = {"keep_titles": True} if body.keep_titles and rematch.is_discogs(rid) else {}
+                return rematch.queue(c, album_id, rid, who=who(request), **opts), who(request)
 
             return idempotent(c, idempotency_key, f"POST /library/albums/{album_id}/rematch {rid}", create)
         finally:
