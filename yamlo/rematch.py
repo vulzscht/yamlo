@@ -5,8 +5,8 @@ order (disc, track), with the titles and lengths that differ, the counts and
 the discs. Nothing is written, no task is made.
 
 Task kind `rematch`, arguments {"album": beets' album id, "release": a
-MusicBrainz release id} (and `plugins`, beets' plugins, as the other import
-tasks). It holds the work dir's lock. Its state is kept in
+MusicBrainz release id, or "discogs:<id>" for a Discogs release} (and
+`plugins`, beets' plugins, as the other import tasks). It holds the work dir's lock. Its state is kept in
 <work dir>/rematch/<task id>/ (before.json, manifest.tsv, moves.tsv, the
 logs). Steps, each committed before the next:
 
@@ -34,6 +34,20 @@ logs). Steps, each committed before the next:
           empty; beets' artpath follows the cover. An event records the
           result. An import beets did not take, or a check with problems,
           stops the task here, the extras back in place.
+
+A Discogs release (a link, "discogs:<id>" or "[r<id>]"; beets here has no
+Discogs source) takes the import step another way, as a Discogs pick on
+/review does: the release's details written into the album's files through
+the guarded write (titles, artist, album, date, label, catalogue number,
+country, one disc; the MusicBrainz ids cleared), refused unless the release
+lists as many tracks as the album has, each within the tolerance of its
+length; then `beet update -a -m` reads the tags and moves the files to the
+path they give, and the album gets `discogs_release`. The same checks follow.
+What Discogs only spells otherwise stays as it is: the album artist and a
+track's artist or title equal but for case, spaces and punctuation
+("Some-Band" for "some‐band"), and the year when Discogs has none. With
+`keep_titles` (Discogs entries of unofficial releases carry typos) every
+title stays.
 
 Why the extras move aside: a re-import from the album's own folder treats
 rip/ and artwork/ as subfolders of the source, and filetote nests them
@@ -63,24 +77,62 @@ EXTRA_DIRS = ("rip", "artwork")
 KEPT = " (before the re-match)"
 
 
+DISCOGS_ID = re.compile(r"discogs\.com/(?:[\w-]+/)*release/(\d+)|^discogs:(\d+)$|^\[r(\d+)\]$")
+
+
 def release_id(value: str) -> str | None:
-    """A MusicBrainz release id, bare or in a release link."""
+    """A MusicBrainz release id, bare or in a release link; or a Discogs
+    release ("discogs:<id>") from its link, "discogs:<id>" or "[r<id>]"."""
     v = (value or "").strip().lower()
-    if "musicbrainz.org" in v and "/release/" not in v:
+    m = DISCOGS_ID.search(v)
+    if m:
+        return "discogs:" + next(g for g in m.groups() if g)
+    if "discogs.com" in v or ("musicbrainz.org" in v and "/release/" not in v):
         return None
     m = MBID.search(v)
     return m.group(0) if m else None
+
+
+def is_discogs(rid: str) -> bool:
+    return (rid or "").startswith("discogs:")
 
 
 # --- the dry run: the album beside the release ---------------------------------------------
 
 
 def fetch_release(settings, mbid: str) -> dict:
-    """The release with its media and tracks (MusicBrainz, through the cache)."""
+    """The release with its media and tracks (MusicBrainz, through the cache);
+    a Discogs release in the same shape, its details under "info"."""
     from .identify.task import client_for
     from .picks import mb_release
 
+    if is_discogs(mbid):
+        return discogs_release(settings, mbid)
     return mb_release(client_for(settings), mbid)
+
+
+def discogs_release(settings, rid: str) -> dict:
+    """A Discogs release as MusicBrainz would answer it: one medium, its
+    tracks in order (headings left out). Discogs refuses a request without
+    a token."""
+    from .identify.task import client_for
+    from .net import NetError
+    from .net import discogs_release as fetch
+    from .picks import discogs_info
+
+    n = rid.split(":", 1)[1]
+    if not settings.discogs_token:
+        raise NetError("a Discogs release needs a token (YAMLO_DISCOGS_TOKEN); none is set")
+    d = fetch(client_for(settings), n, settings.discogs_token)
+    if not d or not d.get("tracklist"):
+        raise NetError(f"Discogs has no release {n}")
+    info = discogs_info(d, n)
+    tracks = [{"position": i, "title": t.get("title") or "",
+               "length": int(t["seconds"] * 1000) if t.get("seconds") else None}
+              for i, t in enumerate(info["tracks"], 1)]  # fmt: skip
+    return {"id": rid, "title": info["album"], "artist-credit": [{"name": info["artist"], "joinphrase": ""}],
+            "date": info["date"], "country": info["country"], "info": info,
+            "media": [{"position": 1, "format": info["media"] or "Discogs", "tracks": tracks}]}  # fmt: skip
 
 
 DATA_TRACK = "[data track]"
@@ -176,8 +228,20 @@ def diff(album: dict, rel: dict) -> dict:
         "extra": sum(1 for r in rows if r["item"] and not r["release"]),
         "tracks": rows,
     }  # fmt: skip
-    out["same_release"] = album.get("mb_albumid") == rel.get("id")
+    on = (album.get("attributes") or {}).get("discogs_release")
+    out["same_release"] = album.get("mb_albumid") == rel.get("id") or (on and f"discogs:{on}" == rel.get("id"))
+    out["same_release"] = bool(out["same_release"])
     return out
+
+
+def refusal(settings, a: dict) -> str:
+    """Why the task would refuse this album (a file missing or hard-linked,
+    a folder shared with another album), or "": the dry run says it first."""
+    try:
+        check_album(settings, a, a.get("id"))
+    except tasks.Stopped as e:
+        return str(e)
+    return ""
 
 
 # --- the task -------------------------------------------------------------------------------
@@ -277,13 +341,14 @@ def step_aside(run: tasks.Run) -> dict:
         aid = int(run.args["album"])
         rel = release_id(str(run.args.get("release", "")))
         if not rel:
-            raise tasks.Stopped("no MusicBrainz release id given")
+            raise tasks.Stopped("no release id given (MusicBrainz, or discogs:<id>)")
         a = read_album(beets, aid)
         folder = check_album(run.settings, a, aid)
         paths = [i["path"] for i in a["items"]]
         lf.manifest(paths, os.path.join(st, "manifest.tsv"), run.settings.workers)
         before = {"album": aid, "release": rel, "folder": folder, "mb_albumid": a.get("mb_albumid"),
                   "albumartist": a.get("albumartist"), "title": a.get("album"), "artpath": a.get("artpath") or "",
+                  "year": a.get("year"),
                   "items": [{"id": i["id"], "path": i["path"], "title": i.get("title")} for i in a["items"]],
                   "aside": aside_dir(folder, run.id)}  # fmt: skip
         _save(path, before)
@@ -329,6 +394,69 @@ def check_files(before: list[dict], finals: list[str], manifest: dict) -> list[s
     return problems
 
 
+def discogs_tags(run: tasks.Run, before: dict) -> str:
+    """The Discogs release's details written into the album's files through
+    the guarded write: "" when written, else why not (nothing written then,
+    or every file as it was: a refused write puts its file back)."""
+    from mediafile import MediaFile
+
+    from .net import NetError
+    from .picks import _ymd, append_tsv
+    from .write import WriteRefused, guarded
+
+    try:
+        info = fetch_release(run.settings, before["release"])["info"]
+    except NetError as e:
+        return f"failed: Discogs release {before['release']}: {e}"
+    tracks, paths = info["tracks"], [i["path"] for i in before["items"]]
+    if len(tracks) != len(paths):
+        return f"not-taken: the release lists {len(tracks)} tracks, the album has {len(paths)}"
+    lengths = [MediaFile(p).length or 0 for p in paths]
+    bad = [f"{n}: {os.path.basename(p)} is {got:.0f}s, {t.get('title')} {t['seconds']:.0f}s"
+           for n, (p, got, t) in enumerate(zip(paths, lengths, tracks, strict=True), 1)
+           if t.get("seconds") is not None and abs(got - float(t["seconds"])) > TOLERANCE]  # fmt: skip
+    if bad:
+        return "not-taken: lengths differ from the release: " + "; ".join(bad[:5])
+    artists = {t.get("artist") or info.get("artist") or "" for t in tracks}
+    albumartist = info.get("artist") or (artists.pop() if len(artists) == 1 else "Various Artists")
+    here = before.get("albumartist") or ""
+
+    def spelled(theirs: str, ours: str) -> str:
+        return ours if ours and _norm(theirs) == _norm(ours) else theirs
+
+    albumartist = spelled(albumartist, here)
+    year, month, day = _ymd(info.get("date"))
+    if not year and str(before.get("year") or "").isdigit() and int(before["year"]):
+        year, month, day = int(before["year"]), None, None
+    keep = bool(run.args.get("keep_titles"))
+    log = os.path.join(state_dir(run), "tag-writes.tsv")
+    for n, (p, t, item) in enumerate(zip(paths, tracks, before["items"], strict=True), 1):
+        title = item.get("title") or "" if keep else spelled(t.get("title") or "", item.get("title") or "")
+        fields = {"title": title, "artist": spelled(t.get("artist") or info.get("artist") or albumartist, here),
+                  "albumartist": albumartist, "album": info.get("album"), "track": n, "tracktotal": len(tracks),
+                  "disc": 1, "disctotal": 1, "year": year, "month": month, "day": day,
+                  "comp": albumartist == "Various Artists", "label": info.get("label") or None,
+                  "catalognum": info.get("catno") or None, "country": info.get("country") or None,
+                  "media": info.get("media") or None, "comments": info.get("comment") or None}  # fmt: skip
+        fields.update(dict.fromkeys(MB_TAGS))
+
+        def change(path, fields=fields):
+            m = MediaFile(path)
+            for k, v in fields.items():
+                setattr(m, k, v)
+            m.save()
+
+        try:
+            guarded(p, change, lambda ev: append_tsv(log, [[ev["time"], run.id, ev["path"], ev["hash"]]]))
+        except WriteRefused as e:
+            return f"failed: the tag write to {os.path.basename(p)} was refused ({e}); the file is as it was"
+    return ""
+
+
+# the MusicBrainz ids a Discogs re-match clears from the files
+MB_TAGS = ("mb_albumid", "mb_trackid", "mb_releasetrackid", "mb_releasegroupid", "mb_albumartistid", "mb_artistid")
+
+
 def step_import(run: tasks.Run) -> dict:
     beets = run.ctx["beets"]
     st = state_dir(run)
@@ -336,8 +464,25 @@ def step_import(run: tasks.Run) -> dict:
     moves = os.path.join(st, "moves.tsv")
     logs = {"movelog": moves, "doubles": os.path.join(st, "doubles-refused.tsv"),
             "ambiguous": os.path.join(st, "ambiguous.tsv")}  # fmt: skip
-    proc = beets.import_folders([f"id:{before['album']}"], overlay="picked", logs=logs, search_ids=[before["release"]],
-                             decided=True, log_file=os.path.join(st, "import.log"), from_library=True)  # fmt: skip
+    discogs = is_discogs(before["release"])
+    if discogs:
+        why = discogs_tags(run, before)
+        if why:
+            out = {"status": why.split(":", 1)[0], "moved": 0, "folder_after": before["folder"],
+                   "album_after": before["album"], "problems": [why.split(": ", 1)[1]]}  # fmt: skip
+            _save(os.path.join(st, "after.json"), {**out, "finals": [i["path"] for i in before["items"]]})
+            return out
+        proc = beets.run(["-c", beets.overlay("picked"), "update", "-a", "-m", f"id:{before['album']}"], logs)
+        if proc.returncode == 0:
+            r = beets.run(["modify", "-a", "-y", "-M", "-W", f"id:{before['album']}",
+                           f"discogs_release={before['release'].split(':', 1)[1]}"])  # fmt: skip
+            proc.stdout += r.stdout
+            proc.stderr += r.stderr
+            proc.returncode = r.returncode
+    else:
+        proc = beets.import_folders([f"id:{before['album']}"], overlay="picked", logs=logs,
+                                    search_ids=[before["release"]], decided=True,
+                                    log_file=os.path.join(st, "import.log"), from_library=True)  # fmt: skip
     with open(os.path.join(st, "beet.log"), "a", encoding="utf-8") as fh:
         fh.write(proc.stdout + proc.stderr)
     moved = lf.read_moves(moves)
@@ -350,7 +495,8 @@ def step_import(run: tasks.Run) -> dict:
     if proc.returncode != 0:
         out.update(status="failed", problems=[f"beet exited {proc.returncode} (beet.log)"])
     elif (
-        not out["moved"]
+        not discogs
+        and not out["moved"]
         and all(r and r.get("mb_albumid") == before["mb_albumid"] for r in rows)
         and (before["mb_albumid"] != before["release"])
     ):
@@ -362,7 +508,8 @@ def step_import(run: tasks.Run) -> dict:
             problems.append(f"{len(lost)} files beets does not list, e.g. {lost[0]}")
         if len(albums) > 1:
             problems.append(f"the items are on {len(albums)} albums in beets: {albums}")
-        other = sorted({r.get("mb_albumid") or "" for r in rows if r and r.get("mb_albumid") != before["release"]})
+        want = "" if discogs else before["release"]
+        other = sorted({r.get("mb_albumid") or "" for r in rows if r and (r.get("mb_albumid") or "") != want})
         if other:
             problems.append(f"items on another release than {before['release']}: {other}")
         artists = {(r.get("albumartist") or "") for r in rows if r}

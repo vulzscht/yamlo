@@ -211,6 +211,37 @@ def test_release_ids_and_links():
     assert rematch.release_id(f"https://musicbrainz.org/release/{REL}") == REL
     assert rematch.release_id(f"https://musicbrainz.org/release-group/{REL}") is None
     assert rematch.release_id("not one") is None
+    assert rematch.release_id("https://www.discogs.com/release/123456-Some-Band-Some-Album") == "discogs:123456"
+    assert rematch.release_id("https://www.discogs.com/ru/release/42") == "discogs:42"
+    assert rematch.release_id("discogs:42") == rematch.release_id("[r42]") == "discogs:42"
+    assert rematch.release_id("https://www.discogs.com/master/42-x") is None
+
+
+# a release as Discogs answers it
+DISCOGS = {
+    "id": 42, "title": "Album (Bootleg)", "year": 2002, "country": "Europe", "uri": "https://www.discogs.com/release/42",
+    "artists": [{"name": "Tone Maker", "join": ""}], "labels": [{"name": "Label", "catno": "LBL 001"}],
+    "formats": [{"name": "CD"}],
+    "tracklist": [{"type_": "heading", "title": "Side A"}] + [
+        {"type_": "track", "position": str(n), "title": t, "duration": d}
+        for n, (t, d) in enumerate([("One", "0:04"), ("Two (Live)", "0:06"), ("Three", "0:03")], 1)],
+}  # fmt: skip
+
+
+def test_a_discogs_release_in_the_diff_and_why_a_task_would_refuse(tmp_path, monkeypatch):
+    from yamlo import net
+
+    lib = small_library(tmp_path / "library.db", [(1, "Album", "Fixture Artist", "old-id", 1999)], three_tracks())
+    s = settings_for(tmp_path, beets_library=lib, discogs_token="t")
+    client = TestClient(create_app(s))
+    monkeypatch.setattr(net, "discogs_release", lambda client, rid, token: DISCOGS if rid == "42" else {})
+    r = client.post("/api/v1/library/albums/1/rematch?dry_run=true", json={"release": "https://www.discogs.com/release/42-x"},
+                    headers=ME).json()  # fmt: skip
+    assert r["release"]["id"] == "discogs:42" and r["release"]["title"] == "Album (Bootleg)"
+    assert (r["count"], r["titles_differ"], r["lengths_differ"]) == ({"album": 3, "release": 3}, 1, 1)  # 9.9 s, 3 s
+    assert "is not an album folder inside the library folder" in r["refused"]  # /lib/A/Album: not the library here
+    r = client.post("/api/v1/library/albums/1/rematch?dry_run=true", json={"release": "discogs:7"}, headers=ME)
+    assert (r.status_code, r.json()["rule"]) == (502, "discogs-unreachable")
 
 
 def test_split_albums_from_a_small_library(tmp_path):
@@ -369,6 +400,60 @@ def test_a_rematch_in_place_keeps_extras_flat_and_audio_unchanged(tmp_path, offl
     assert tasks.get(w.conn, tid)["note"].startswith("not-taken")
     assert tree(new) == ["01 One.flac", "02 Two (Remix).flac", "03 Three.flac", "artwork/Scans/back.jpg",
                          "cover.jpg", "info.nfo", "rip/old.log", "rip/rip.log"]  # fmt: skip
+    assert lock_holder(str(tmp_path / "work")) == ""
+
+
+@needs_tools
+def test_a_rematch_onto_a_discogs_release_retags_in_place_with_the_audio_unchanged(tmp_path, monkeypatch):
+    from yamlo import net
+
+    monkeypatch.setattr(net, "discogs_release", lambda client, rid, token: DISCOGS)
+    s = settings_for(tmp_path, discogs_token="t")
+    w = Worker(s, name="w")
+    b, folder, aid = imported_album(tmp_path, s)
+    before = hashes(folder)
+    with open(os.path.join(folder, "cover.jpg"), "w") as fh:
+        fh.write("front")
+    tid = rematch.queue(w.conn, aid, "discogs:42", who="alice", plugins=OFFLINE)
+    assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ? AND step = 'back'",
+                                    (tid,)).fetchone()["result"])  # fmt: skip
+    assert (res["status"], res["tracks"], res["moved"], res["extras"], res["problems"]) == ("rematched", 3, 3, 1, [])
+    new = res["folder_after"]
+    assert new != folder and sorted(os.listdir(new)) == ["01 One.flac", "02 Two (Live).flac", "03 Three.flac",
+                                                         "cover.jpg"]  # fmt: skip
+    assert hashes(new) == before
+    conn = library.connect_ro(b.library_db)
+    a = library.album(conn, res["album_after"], b.library_dir)
+    conn.close()
+    assert (a["album"], a["albumartist"], a["mb_albumid"], a["attributes"]["discogs_release"]) == (
+        "Album (Bootleg)", "Tone Maker", "", "42")  # fmt: skip
+    assert [i["title"] for i in a["items"]] == ["One", "Two (Live)", "Three"]
+    assert a["year"] == 2002 and a["label"] == "Label" and a["catalognum"] == "LBL 001"
+    # a release with another track count: not taken, nothing written, the extras back
+    monkeypatch.setattr(
+        net, "discogs_release", lambda client, rid, token: {**DISCOGS, "tracklist": DISCOGS["tracklist"][:3]}
+    )
+    tid = rematch.queue(w.conn, res["album_after"], "discogs:42", who="alice", plugins=OFFLINE)
+    assert w.run_once() == "stopped"
+    assert tasks.get(w.conn, tid)["note"].startswith("not-taken: the release lists 2 tracks, the album has 3")
+    assert sorted(os.listdir(new)) == ["01 One.flac", "02 Two (Live).flac", "03 Three.flac", "cover.jpg"]
+    # with keep_titles every title stays; without, what Discogs only spells otherwise stays
+    titles = {1: "ONE!", 2: "Uno"}
+    tracklist = [{**t, "title": titles.get(n, t["title"])} for n, t in enumerate(DISCOGS["tracklist"])]
+    other = {**DISCOGS, "artists": [{"name": "TONE-MAKER", "join": ""}], "year": 0, "tracklist": tracklist}
+    monkeypatch.setattr(net, "discogs_release", lambda client, rid, token: other)
+
+    def after(keep):
+        tid = rematch.queue(w.conn, res["album_after"], "discogs:42", who="alice", plugins=OFFLINE, **keep)
+        assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+        conn = library.connect_ro(b.library_db)
+        a = library.album(conn, res["album_after"], b.library_dir)
+        conn.close()
+        return a["albumartist"], a["year"], [i["title"] for i in a["items"]]
+
+    assert after({"keep_titles": True}) == ("Tone Maker", 2002, ["One", "Two (Live)", "Three"])
+    assert after({}) == ("Tone Maker", 2002, ["One", "Uno", "Three"])
     assert lock_holder(str(tmp_path / "work")) == ""
 
 

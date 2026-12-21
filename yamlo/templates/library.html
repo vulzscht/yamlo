@@ -41,8 +41,8 @@
   "Search for an album, or leave the search empty to see the re-match candidates.",
   "<b>check every album</b> compares each matched album with its MusicBrainz release, in the background (hours; the list grows as it goes).",
   "<b>Suspect matches</b> may be on the wrong release. <b>Part of a bigger release</b> (a box's one disc, a deluxe edition's bonus tracks) and albums that match are fine as they are.",
-  "Click an album. Find the right release (its release group on MusicBrainz lists the others), paste its id or link, press <b>show the diff</b>.",
-  "If the diff looks right (titles and lengths line up), press <b>re-match</b>. It stays grey until the diff is shown.",
+  "Click an album. Find the right release (its release group on MusicBrainz lists the others; a release only Discogs has works too), paste its id or link, press <b>show the diff</b>.",
+  "If the diff looks right (titles and lengths line up), press <b>re-match</b>. It stays grey until the diff is shown, and while the album cannot be re-matched (the diff says why: a file hard-linked to a seeding torrent, a file missing). The task's end shows below the diff.",
   "<b>No release: imported as-is</b> albums take the same steps."]) }}
   <form id="search"><input class="wide" name="query" value="{{ query }}" placeholder="artist, album or part of a path" autofocus> <button>search</button></form>
   <div id="msg" class="muted"></div>
@@ -82,7 +82,8 @@
         `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th><th class="n">length</th><th>format</th><th>file</th></tr>` +
         a.items.map((i) => `<tr><td>${esc(i.disc)}</td><td>${esc(i.track)}</td><td>${esc(i.title)}</td><td>${esc(i.artist)}</td><td>${esc(i.albumartist)}</td>` +
           `<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
-        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" placeholder="MusicBrainz release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span></form><div id="diff"></div>`;
+        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" placeholder="MusicBrainz or Discogs release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span>` +
+        ` <label id="keep" hidden><input type="checkbox" name="keep_titles"> keep the titles here <span class="muted">(Discogs: an unofficial release's entry may carry typos)</span></label></form><div id="diff"></div>`;
       const f = document.getElementById("rematch");
       f.diff.addEventListener("click", async (ev) => {
         ev.preventDefault();
@@ -92,24 +93,41 @@
             ` <span class="${d.count.album === d.count.release ? "ok" : "bad"}">${d.count.album} tracks here, ${d.count.release} on the release</span>,` +
             ` <span class="${d.discs.album === d.discs.release ? "ok" : "bad"}">${d.discs.album} discs here, ${d.discs.release} media</span>,` +
             ` ${d.titles_differ} titles and ${d.lengths_differ} lengths differ${d.same_release ? " · <b>the album is on this release already</b>" : ""}</p>` +
+            (d.refused ? `<p class="bad">cannot be re-matched: ${esc(d.refused)}</p>` : "") +
             `<div class="wrap"><table><tr><th>#</th><th>here</th><th class="n">length</th><th>release</th><th class="n">length</th><th class="n">Δ s</th></tr>` +
             d.tracks.map((r) => `<tr><td>${r.n}</td><td class="${r.title_differs ? "differs" : ""}">${r.item ? esc(`${r.item.disc ?? ""}-${r.item.track ?? ""} ${r.item.title}`) : "<span class='bad'>none</span>"}</td>` +
               `<td class="n">${r.item ? secs(r.item.seconds) : ""}</td><td class="${r.title_differs ? "differs" : ""}">${r.release ? esc(`${r.release.disc}-${r.release.track} ${r.release.title}`) : "<span class='bad'>none</span>"}</td>` +
               `<td class="n">${r.release ? secs(r.release.seconds) : ""}</td><td class="n ${r.length_differs ? "differs" : ""}">${r.delta ?? ""}</td></tr>`).join("") + "</table></div>";
-          f.go.disabled = false;
-          document.getElementById("go-hint").textContent = d.same_release ? "the album is on this release already" : "";
+          f.go.disabled = !!d.refused;
+          document.getElementById("keep").hidden = !String(d.release.id || "").startsWith("discogs:");
+          document.getElementById("go-hint").textContent = d.refused ? "cannot be re-matched (see below)" : d.same_release ? "the album is on this release already" : "";
         } catch (e) { say(String(e.message || e), true); }
       });
       f.go.addEventListener("click", async (ev) => {
         ev.preventDefault();
         if (!confirm("Re-match this album to that release? Its files are retagged and may move; extras go with them.")) return;
         try {
-          const t = await call(`/api/v1/library/albums/${id}/rematch`, { release: f.release.value });
+          const t = await call(`/api/v1/library/albums/${id}/rematch`, { release: f.release.value, keep_titles: f.keep_titles.checked });
           say(`task ${t.task} queued`); f.go.disabled = true;
-          document.getElementById("diff").insertAdjacentHTML("beforeend", `<p><a href="/api/v1/tasks/${t.task}">task ${t.task}</a></p>`);
+          document.getElementById("diff").insertAdjacentHTML("beforeend", `<p id="task-end"><a href="/api/v1/tasks/${t.task}">task ${t.task}</a>: <span class="muted">queued…</span></p>`);
+          follow(t.task, id);
         } catch (e) { say(String(e.message || e), true); }
       });
     } catch (e) { say(String(e.message || e), true); }
+  }
+  // a re-match task to its end: done (the album shown again, as it is now), stopped or failed (why)
+  async function follow(task, id) {
+    const p = document.getElementById("task-end");
+    try {
+      const t = await call(`/api/v1/tasks/${task}`);
+      const end = ["done", "stopped", "failed", "cancelled"].includes(t.state);
+      if (p) p.innerHTML = `<a href="/api/v1/tasks/${task}">task ${task}</a>: <span class="${t.state === "done" ? "ok" : end ? "bad" : "muted"}">${esc(t.state)}${end ? "" : "…"}</span>` +
+        (t.note ? ` <span class="muted">${esc(t.note)}</span>` : "");
+      if (!end) { setTimeout(() => follow(task, id), 2000); return; }
+      say(`task ${task} ${t.state}`, t.state !== "done");
+      const back = (t.steps || []).find((x) => x.step === "back");
+      if (t.state === "done") setTimeout(() => show((back && back.result.album_after) || id), 1500);
+    } catch (e) { setTimeout(() => follow(task, id), 5000); }
   }
   // with no search: the re-match candidates
   let sTimer = null;
