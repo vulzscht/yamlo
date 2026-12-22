@@ -219,6 +219,10 @@ MIGRATIONS = [
         updated TEXT NOT NULL
     );
     """,
+    # the one album artist a played folder was given; '' is as credited
+    """
+    ALTER TABLE plays ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

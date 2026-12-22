@@ -2,7 +2,8 @@
 
   GET  /play[?in=<folder>]     what is there; the folders that can be added
   GET  /api/v1/play            the same, as JSON
-  POST /api/v1/play {"source"} queue the task that puts a folder there
+  POST /api/v1/play            {"source", "album_artist"?}: queue the task that
+                               puts a folder there, or makes its cues anew
 
 Taking one out is a delete (`play-remove`): a person runs it on /deletes."""
 
@@ -13,7 +14,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import db, play
 from .review import Refused
@@ -25,6 +26,7 @@ OFFERED = ("queued", "stopped", "failed", "parked")
 
 class PlayBody(BaseModel):
     source: str
+    album_artist: str | None = Field(None, max_length=200)
 
 
 def _subfolders(path: str) -> list[str]:
@@ -47,6 +49,7 @@ def register(app: FastAPI, settings, status, who) -> None:
             state[r["name"]] = r["state"]
             if r["state"] == "there":
                 rows.append({"name": r["name"], "source": r["source"], "updated": r["updated"],
+                             "album_artist": r["album_artist"],
                              **json.loads(r["summary"] or "{}")})  # fmt: skip
         root = os.path.realpath(str(settings.music_root))
         found, up = [], None
@@ -105,10 +108,12 @@ def register(app: FastAPI, settings, status, who) -> None:
     @app.post("/api/v1/play")
     def api_put(body: PlayBody, request: Request) -> dict:
         """Put a folder in the music server as it is: hard links, clean cue
-        sheets, a cover. Nothing is written into the folder."""
+        sheets, a cover. Nothing is written into the folder. `album_artist`:
+        one name for all its disc images; "" for as credited; left out, the
+        folder keeps what it has."""
         c = conn()
         try:
-            return {"task": play.queue(c, settings, body.source, who=who(request))}
+            return {"task": play.queue(c, settings, body.source, who(request), body.album_artist)}
         except play.Refused as e:
             raise Refused("bad-folder", str(e), 422) from None
         finally:
