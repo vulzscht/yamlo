@@ -223,6 +223,18 @@ MIGRATIONS = [
     """
     ALTER TABLE plays ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
     """,
+    # what can go from an artist's folder before its import (cleanup);
+    # choice: what the person took of it, for the delete's plan
+    """
+    CREATE TABLE cleanups (
+        artist TEXT PRIMARY KEY,
+        summary TEXT NOT NULL DEFAULT '{}',
+        result TEXT NOT NULL DEFAULT '{}',
+        choice TEXT NOT NULL DEFAULT '{}',
+        task_id INTEGER,
+        updated TEXT NOT NULL
+    );
+    """,
 ]
 
 

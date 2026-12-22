@@ -53,6 +53,14 @@ the guarded write, and moves one album of a shared folder into a folder of
 its own, either as a separate edition or, for one album twice, then onto
 Doubles, where a person keeps one.
 
+The Clean-up page (`/cleanup`) looks at an artist's folder before it runs
+(again). It finds the files that are byte for byte in the downloads folder,
+where they are seeded, and holds each audio file that does not decode against
+the `.torrent` files there are: the pieces match (the release was published
+that way, another one is needed) or they differ (the file went bad here, the
+same torrent fixes it). It links the page each torrent came from. What the
+person takes of it becomes a delete a person runs on `/deletes`.
+
 The Just play page (`/play`) is the short way: a folder of the downloads or
 of an artist goes into the music server as it is, with no tagging and no
 review. The audio is hard-linked and never written, so a torrent goes on

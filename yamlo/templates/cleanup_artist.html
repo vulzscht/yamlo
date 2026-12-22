@@ -1,0 +1,113 @@
+{% from "_how.html" import how -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo clean-up: {{ a.name }}</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --warn: #b54708; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1300px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); } .ok { color: var(--ok); } .warn { color: var(--warn); }
+    table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
+    th { font-weight: 600; font-size: 13px; color: var(--muted); }
+    input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    #msg { min-height: 1.5em; }
+    a { color: inherit; }
+    .nowrap { white-space: nowrap; }
+    .wrap { overflow-x: auto; }
+    td.n, th.n { text-align: right; }
+    h2 { font-size: 17px; margin: 26px 0 6px; }
+    select { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+    td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
+  </style>
+<body>
+<main>
+  <h1>{{ a.name }}</h1>
+  <p class="muted"><a href="/">yamlo</a> · <a href="/cleanup">Clean-up</a> · {{ a.status }}{% if a.audio_files is not none %} · {{ a.audio_files }} audio files{% endif %}{% if a.updated %} · checked {{ a.updated }}{% endif %}</p>
+  {{ how([
+  "Get the releases you still need first: a torrent below opens the page it came from.",
+  "Choose what goes. <b>broken files</b> takes only the files that do not decode; <b>whole folder</b> takes the rest of that release too, scans included.",
+  "<b>plan the delete</b> makes the list; you read it and run it on <a href='/deletes'>Deletes</a>.",
+  "Then run the artist on <a href='/queue'>Queue</a>."],
+  note="A .torrent file never goes. Nothing in the downloads folder is touched.") }}
+  <p id="msg" class="muted"></p>
+  <p><button data-check="{{ a.name }}">{{ "check again" if a.summary else "check" }}</button></p>
+  {% if not a.summary %}<p class="muted">Not checked yet.</p>{% else %}
+  <h2>Broken ({{ a.summary.broken }})</h2>
+  {% if r.broken %}
+  <div class="wrap"><table>
+    <tr><th>Folder</th><th>Broken files</th><th>What goes</th></tr>
+    {% for b in r.broken %}
+    <tr>
+      <td>{{ "the artist's folder itself" if b.folder == "." else b.folder }}<div class="muted">{{ b.files|length }} of {{ b.audio }} audio files broken</div></td>
+      <td>{% for v, fs in b.files|groupby("verdict") %}<details{% if b.files|length < 4 %} open{% endif %}><summary>{{ fs|length }} {{ "file" if fs|length == 1 else "files" }}: <span class="{{ {'published': 'warn', 'damaged': 'ok'}.get(v, 'muted') }}">{{ words[v] }}</span></summary>
+        {% for f in fs %}<div>{{ base(f.path) }} <span class="muted" title="{{ f.error }}">{{ "%.1f"|format(f.size / 1e6) }} MB{% if f.kept %} · the downloads have the same broken file{% endif %}</span>{% for k in f.torrents %}{% set t = by_key[k] %} · {% if t.url %}<a href="{{ t.url }}" target="_blank" rel="noreferrer noopener">{{ t.name }}</a>{% else %}{{ t.name }}{% endif %}{% endfor %}</div>{% endfor %}</details>{% endfor %}</td>
+      <td><select data-folder="{{ b.folder }}" aria-label="What goes from {{ b.folder }}"><option value="">nothing</option><option value="files">broken files ({{ b.files|length }})</option>{% if b.folder != "." %}<option value="folder">whole folder ({{ b.audio }} audio)</option>{% endif %}</select></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">None known. The Queue's decode finds them.</p>{% endif %}
+  <h2>Also in the downloads ({{ a.summary.same }})</h2>
+  {% if same %}
+  <p><label><input type="checkbox" id="same"> take these {{ a.summary.same }} files ({{ a.summary.same_audio }} audio, {{ "%.2f"|format(a.summary.same_bytes / 1e9) }} GB) out of the artist's folder</label><br>
+  <span class="warn">The copy in the downloads is then the only one: it goes when you remove that torrent with its files.</span></p>
+  {% for folder, fs in same.items() %}
+  <details><summary>{{ "the artist's folder itself" if folder == "." else folder }} <span class="muted">({{ fs|length }})</span></summary>
+    {% for f in fs %}<div>{{ f.name }} <span class="muted">{{ "%.1f"|format(f.size / 1e6) }} MB · stays: {{ f.kept }}</span></div>{% endfor %}</details>
+  {% endfor %}
+  {% else %}<p class="muted">No file of this folder is in the downloads.</p>{% endif %}
+  {% if r.broken or same %}<p><button id="plan">plan the delete</button></p>{% endif %}
+  <h2>Torrents ({{ r.torrents|length }})</h2>
+  {% if r.torrents %}
+  <div class="wrap"><table>
+    <tr><th>Torrent</th><th>Audio files here</th></tr>
+    {% for t in r.torrents %}<tr><td>{% if t.url %}<a href="{{ t.url }}" target="_blank" rel="noreferrer noopener">{{ t.name }}</a>{% else %}{{ t.name }} <span class="muted">names no page</span>{% endif %}</td><td>{{ t.here }} of {{ t.audio }}</td></tr>{% endfor %}
+  </table></div>
+  {% else %}<p class="muted">No .torrent file names any audio of this folder.</p>{% endif %}
+  {% endif %}
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  const say = (text, bad) => { msg.textContent = text; msg.className = bad ? "bad" : "muted"; };
+  async function post(url, body) {
+    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { say(j.detail || r.status, true); return null; }
+    return j.task;
+  }
+  async function follow(task) {
+    say(`checking (task ${task}); the page reloads when it is done`);
+    for (;;) {
+      await new Promise(ok => setTimeout(ok, 2000));
+      const t = await fetch(`/api/v1/tasks/${task}`).then(x => x.json()).catch(() => null);
+      if (!t || ["queued", "running"].includes(t.state)) continue;
+      if (t.state === "done") location.reload(); else say(t.error || t.note || t.state, true);
+      return;
+    }
+  }
+  document.querySelectorAll("button[data-check]").forEach(b => b.onclick = async () => {
+    const task = await post("/api/v1/cleanup", b.dataset.check ? { artist: b.dataset.check } : {});
+    if (task) follow(task);
+  });
+  const waiting = {{ a.open|tojson }};
+  if (waiting.length) follow(waiting[waiting.length - 1].task);
+  const plan = document.getElementById("plan");
+  if (plan) plan.onclick = async () => {
+    const broken = {};
+    document.querySelectorAll("select[data-folder]").forEach(s => { if (s.value) broken[s.dataset.folder] = s.value; });
+    const same = !!document.getElementById("same")?.checked;
+    const task = await post(`/api/v1/cleanup/${encodeURIComponent({{ a.name|tojson }})}/plan`, { same, broken });
+    if (task) location.href = `/deletes?task=${task}`;
+  };
+</script>
+</body>
+</html>

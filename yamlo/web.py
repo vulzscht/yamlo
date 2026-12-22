@@ -23,6 +23,7 @@ from . import (
     __version__,
     artist_task,
     audit_web,
+    cleanup_web,
     covers_web,
     db,
     deletes_web,
@@ -266,6 +267,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     library_web.register(app, settings, status, who)
     audit_web.register(app, settings, status, who)
     play_web.register(app, settings, status, who)
+    cleanup_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 
