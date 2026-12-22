@@ -325,3 +325,17 @@ def test_off_without_a_play_folder(settings):
     app = TestClient(create_app(settings))
     assert "YAMLO_PLAY_DIR" in app.get("/play").text
     assert app.post("/api/v1/play", json={"source": "x"}).status_code == 422
+
+
+def test_a_wavpack_inside_a_disc_image_is_left_out(s):
+    from test_wv_image import wv_blocks
+
+    src = s.downloads_dir / "Rip"
+    image(src / "CD1" / "disc.wav")
+    sheet(src / "CD1" / "disc.cue", "disc.wav")
+    (src / "CD2").mkdir()
+    (src / "CD2" / "disc.iso.wv").write_bytes(b"\0" * 40000 + wv_blocks())
+    state, _, summary = put(s, src)
+    assert state == "done" and (summary["files"], summary["images"]) == (1, 1)
+    assert [n for n in summary["notes"] if "CD2/disc.iso.wv: left out" in n]
+    assert not list(s.play_dir.rglob("*.iso.wv"))

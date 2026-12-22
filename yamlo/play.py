@@ -53,6 +53,7 @@ from collections import defaultdict
 import mutagen
 
 from . import covers, db, deletes, tasks
+from .audio import wv_image
 from .normalise.cue import choose_cue
 from .normalise.plan import file_facts, find_images
 from .pipeline import Locked, lock, lock_holder, work_dir
@@ -248,9 +249,13 @@ def look(source: str, stopping=lambda: False, album_artist: str = "") -> dict:
         if stopping():
             raise tasks.Stopped("asked to stop")
         audio = {n for n in fns if _is_audio(n) and not os.path.islink(os.path.join(dp, n))}
+        rel = os.path.relpath(dp, source)
+        for n in sorted(n for n in audio if wv_image(os.path.join(dp, n))):
+            audio.discard(n)
+            notes.append(f"{os.path.normpath(os.path.join(rel, n))}: left out, a WavPack inside a disc image does "
+                         "not play from a link; an import splits it")  # fmt: skip
         if not audio:
             continue
-        rel = os.path.relpath(dp, source)
         facts = {n: file_facts(os.path.join(dp, n)) for n in audio}
         images = []
         for name, cues in sorted(find_images(dp, sorted(fns), audio, facts).items()):

@@ -1,7 +1,8 @@
 """Decode every audio file under a folder, before anything is changed there.
 
 Each file is read (mutagen, else ffprobe) and then decoded in full: `flac -t`
-for FLAC, ffmpeg to nowhere for the rest. A file that fails either gets a
+for FLAC, wvunpack for a WavPack behind a disc image (audio.wv_image), ffmpeg
+to nowhere for the rest. A file that fails either gets a
 verdict from the decode rules (audio.decode_verdict): "stop", or
 "ignored: <why>". decode.tsv lists every such file; nothing is written
 beside the audio.
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 
 import mutagen
 
-from .audio import decode_verdict
+from .audio import decode_verdict, wv_image
 from .text import AUDIO_EXTS, SKIP_DIRS, ext_of, junk_name, run
 
 CODEC_BY_CLASS = {"MP3": "mp3", "FLAC": "flac", "MonkeysAudio": "ape", "WavPack": "wavpack",
@@ -74,6 +75,9 @@ def probe(path: str) -> Result:
     if size == 0:
         r.error = "empty file"
         return r
+    if wv_image(path):
+        r.codec = "wavpack"
+        return r
     why = ""
     try:
         codec = _codec_mutagen(path)
@@ -95,6 +99,8 @@ def decode_one(r: Result) -> Result:
         return r
     if r.codec == "flac":
         rc, _, err = run(["flac", "-t", "-s", r.path], timeout=1800)
+    elif wv_image(r.path):
+        rc, _, err = run(["wvunpack", "-q", "-v", r.path], timeout=1800)
     else:
         rc, _, err = run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-i", r.path,
                           "-map", "0:a:0", "-f", "null", "-"], timeout=1800)  # fmt: skip
