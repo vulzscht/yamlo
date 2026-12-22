@@ -34,6 +34,7 @@ from . import (
     intake,  # noqa: F401  (registers the intake kind)
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
+    play,
     rematch,  # noqa: F401  (registers the rematch kind)
     split_pair,  # noqa: F401  (registers the split-pair kind)
     splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)
@@ -50,6 +51,7 @@ log = logging.getLogger("yamlo.worker")
 SCHEDULES = {
     "intake": (intake.KIND, intake.SCHEDULE_MINUTES, intake.configured),
     "audit": (audit.KIND, audit.SCHEDULE_MINUTES, audit.configured),
+    "play": (play.MARKED, play.SCHEDULE_MINUTES, play.configured),
 }
 
 

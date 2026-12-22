@@ -207,6 +207,18 @@ MIGRATIONS = [
         updated TEXT NOT NULL
     );
     """,
+    # folders put in the play folder as they are ("just play"); name: the
+    # path under it. A removed one stays, so its marker does not bring it back
+    """
+    CREATE TABLE plays (
+        name TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        state TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '{}',
+        who TEXT NOT NULL DEFAULT '',
+        updated TEXT NOT NULL
+    );
+    """,
 ]
 
 
