@@ -80,6 +80,10 @@ class Settings:
     # schedule runs; either unset: it is off
     intake_dir: Path | None = None
     downloads_dir: Path | None = None
+    # "just play": folders played as they are, hard-linked here with a clean
+    # cue sheet per disc image and a cover; a library of its own in a music
+    # server that reads cue sheets. On the collection's filesystem; unset: off
+    play_dir: Path | None = None
 
     @property
     def app_db(self) -> Path:
@@ -133,6 +137,7 @@ def load() -> Settings:
         navidrome_password=os.environ.get("YAMLO_NAVIDROME_PASSWORD", ""),
         intake_dir=_path("YAMLO_INTAKE_DIR"),
         downloads_dir=_path("YAMLO_DOWNLOADS_DIR"),
+        play_dir=_path("YAMLO_PLAY_DIR"),
         http_cache_dir=_path("YAMLO_HTTP_CACHE_DIR"),
         require_identity=os.environ.get("YAMLO_REQUIRE_IDENTITY", "").strip().lower() in ("1", "true", "yes", "on"),
         root_skip=tuple(p.strip() for p in os.environ.get("YAMLO_ROOT_SKIP", "").split(",") if p.strip()),

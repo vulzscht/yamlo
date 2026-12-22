@@ -30,6 +30,7 @@ from . import (
     library,
     library_web,
     navidrome_web,
+    play_web,
     queue,
     review_web,
     tasks,
@@ -264,6 +265,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     doubles_web.register(app, settings, status, who)
     library_web.register(app, settings, status, who)
     audit_web.register(app, settings, status, who)
+    play_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 

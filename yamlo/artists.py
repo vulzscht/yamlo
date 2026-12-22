@@ -114,7 +114,7 @@ def skipped(name: str, settings) -> bool:
     if name.startswith((".", "@")):
         return True
     own = {os.path.basename(str(p)) for p in (settings.work_dir, settings.inbox_dir, settings.library_dir,
-                                              settings.torrents_dir) if p}  # fmt: skip
+                                              settings.torrents_dir, settings.play_dir) if p}  # fmt: skip
     return name in own or any(fnmatch.fnmatchcase(name, pat) for pat in settings.root_skip)
 
 

@@ -73,17 +73,9 @@ def linked(path: str) -> bool:
         return False
 
 
-def plan_dir(dp: str) -> list[dict]:
-    try:
-        names_here = sorted(os.listdir(dp))
-    except OSError as e:
-        return [{"op": "skip", "dir": dp, "why": f"listdir: {type(e).__name__}"}]
-    audio = {n for n in names_here if ext_of(n) in AUDIO_EXTS and not n.startswith(".") and not junk_name(n)}
-    facts = {n: file_facts(os.path.join(dp, n)) for n in audio}
-    ops: list[dict] = []
-    used: set[str] = set()
-
-    # disc images: cue files, then cues kept inside the audio
+def find_images(dp: str, names_here: list[str], audio: set[str], facts: dict[str, Facts]) -> dict[str, list[dict]]:
+    """The folder's disc images: {image name: [its cues]} (choose_cue picks
+    one), from the cue files beside them, then the cues kept inside the audio."""
     cues = []
     for n in names_here:
         if ext_of(n) != "cue":
@@ -125,6 +117,20 @@ def plan_dir(dp: str) -> list[dict]:
             if p:
                 images[n].append({"name": f"{n} (CUESHEET block)", "encoding": "FLAC CUESHEET", "parsed": p,
                                   "exact": True, "entry": p["files"][0]})  # fmt: skip
+    return images
+
+
+def plan_dir(dp: str) -> list[dict]:
+    try:
+        names_here = sorted(os.listdir(dp))
+    except OSError as e:
+        return [{"op": "skip", "dir": dp, "why": f"listdir: {type(e).__name__}"}]
+    audio = {n for n in names_here if ext_of(n) in AUDIO_EXTS and not n.startswith(".") and not junk_name(n)}
+    facts = {n: file_facts(os.path.join(dp, n)) for n in audio}
+    ops: list[dict] = []
+    used: set[str] = set()
+
+    images = find_images(dp, names_here, audio, facts)
     img_names = sorted(images)
     for disc, img in enumerate(img_names, 1):
         c = choose_cue(images[img])

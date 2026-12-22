@@ -53,6 +53,13 @@ the guarded write, and moves one album of a shared folder into a folder of
 its own, either as a separate edition or, for one album twice, then onto
 Doubles, where a person keeps one.
 
+The Just play page (`/play`) is the short way: a folder of the downloads or
+of an artist goes into the music server as it is, with no tagging and no
+review. The audio is hard-linked and never written, so a torrent goes on
+seeding; each disc image gets a UTF-8 cue sheet that names it, so a server
+that reads cue sheets plays it as tracks; each album gets a cover from its
+own images. Taking a folder out is a delete a person runs.
+
 ## Run
 
 ```sh
@@ -86,6 +93,7 @@ worker` as the second container of the same pod.
 | `YAMLO_REQUIRE_IDENTITY` | every request must name who makes it: the forward auth's `X-authentik-username`, or an agent token. Turn it on wherever others can reach the app | off |
 | `YAMLO_NAVIDROME_URL`, `YAMLO_NAVIDROME_USER`, `YAMLO_NAVIDROME_PASSWORD` | Navidrome and an app user (an admin, for scans): scan status and scans (Subsonic), missing files and stars and plays (its own API). The password goes to that address only. Unset: the Navidrome page says so and no scan is queued | unset |
 | `YAMLO_INTAKE_DIR`, `YAMLO_DOWNLOADS_DIR` | the Lidarr intake: Lidarr's media folder, hard-linked into the library every 6 hours; and the torrent client's downloads folder, whose hard links hold back the tag write. Both set: the `intake` schedule is on; on one filesystem with the library | unset |
+| `YAMLO_PLAY_DIR` | the "just play" folder: folders put there from `/play` or by a `.justplay` file are hard-linked as they are, with a clean cue sheet per disc image and a cover, no tagging and no review. A library of its own in a music server that reads cue sheets; on one filesystem with the collection, outside `YAMLO_LIBRARY_DIR`. Unset: off | unset |
 
 **Agents** use the API with a token: a person makes one on `/settings/tokens` (scope `read` or `write`; shown once, kept as a hash) and the program sends `Authorization: Bearer <token>`. A token reaches only `/api/`, never manages tokens and never deletes; it is refused beside a forward-auth header, so serve the API to programs on a route whose proxy strips that header.
 

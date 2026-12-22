@@ -16,6 +16,7 @@ from . import (
     intake,  # noqa: F401  (registers the intake kind)
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
+    play,  # noqa: F401  (registers the play and play-marked kinds, play-remove)
     rematch,  # noqa: F401  (registers the rematch kind)
     split_pair,  # noqa: F401  (registers the split-pair kind)
     splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)
