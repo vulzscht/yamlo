@@ -18,6 +18,7 @@
     table { border-collapse: collapse; width: 100%; margin-top: 12px; }
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
     th { font-weight: 600; font-size: 13px; color: var(--muted); }
+    input { font: inherit; font-size: 13px; padding: 2px 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; width: 180px; max-width: 100%; box-sizing: border-box; }
     button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
@@ -31,7 +32,8 @@
   {{ how([
   "<b>Just play</b> puts a folder in the music server's play library. The audio is hard-linked: it takes no space, nothing is written to it, and a torrent goes on seeding.",
   "Each disc image gets a clean cue sheet, so it plays as tracks. Each album gets a cover from the folder's own images.",
-  "Titles come from the cue sheets and the tags, as they are.",
+  "Titles and artists come from the cue sheets and the tags, as they are.",
+  "<b>Album artist</b> puts all disc images of a folder under one name; each track keeps its own credit. Leave it empty for the names as credited. Separate tracks keep the artist in their tags.",
   "Or put an empty file named <b>" ~ marker ~ "</b> in a folder: it is picked up within half an hour.",
   "<b>Take out</b> plans a delete, which you run on <a href='/deletes'>Deletes</a>. The original files stay. Take a folder out before you import it properly."],
   note="Nothing changes in the source folder.") }}
@@ -40,10 +42,12 @@
   <h2>In the play library</h2>
   {% if there %}
   <table>
-    <tr><th>Folder</th><th>Tracks</th><th>Disc images</th><th>Covers</th><th>Notes</th><th></th></tr>
+    <tr><th>Folder</th><th>Album artist</th><th>Tracks</th><th>Disc images</th><th>Covers</th><th>Notes</th><th></th></tr>
     {% for r in there %}
     <tr>
-      <td>{{ r.name }}</td><td>{{ r.tracks }}</td><td>{{ r.images }}</td>
+      <td>{{ r.name }}</td>
+      <td>{% if r.images %}<form data-play="{{ r.source }}" class="nowrap"><input name="artist" value="{{ r.album_artist }}" placeholder="as credited" maxlength="200" aria-label="Album artist of {{ r.name }}"> <button>set</button></form>{% else %}<span class="muted">in the tags</span>{% endif %}</td>
+      <td>{{ r.tracks }}</td><td>{{ r.images }}</td>
       <td class="{{ 'warn' if r.no_cover else 'ok' }}">{% if r.no_cover %}<details><summary>{{ r.no_cover|length }} of {{ r.folders }} without</summary>{% for x in r.no_cover %}{{ x }}<br>{% endfor %}</details>{% else %}all{% endif %}</td>
       <td>{% if r.notes %}<details><summary>{{ r.notes|length }}</summary>{% for x in r.notes %}{{ x }}<br>{% endfor %}</details>{% endif %}</td>
       <td class="nowrap"><button data-play="{{ r.source }}">refresh</button> <button data-out="{{ r.name }}">take out</button></td>
@@ -57,7 +61,7 @@
     {% for f in folders %}
     <tr>
       <td>{% if f.more %}<a href="/play?in={{ f.source|urlencode }}">{{ f.label }}</a>{% else %}{{ f.label }}{% endif %}</td>
-      <td class="nowrap">{% if f.there %}<span class="ok">in the play library</span>{% else %}<button data-play="{{ f.source }}">Just play</button>{% endif %}</td>
+      <td class="nowrap">{% if f.there %}<span class="ok">in the play library</span>{% else %}<form data-play="{{ f.source }}"><input name="artist" placeholder="album artist: as credited" maxlength="200" aria-label="Album artist for {{ f.label }}"> <button>Just play</button></form>{% endif %}</td>
     </tr>
     {% endfor %}
   </table>
@@ -80,12 +84,17 @@
       if (t && !["queued", "running"].includes(t.state)) return t;
     }
   }
-  document.querySelectorAll("button[data-play]").forEach(b => b.onclick = async () => {
-    const task = await post("/api/v1/play", { source: b.dataset.play });
+  async function play(body) {
+    const task = await post("/api/v1/play", body);
     if (!task) return;
     say(`queued (task ${task}); the page reloads when it is done`);
     const t = await wait(task);
     if (t.state === "done") location.reload(); else say(t.error || t.note || t.state, true);
+  }
+  document.querySelectorAll("button[data-play]").forEach(b => b.onclick = () => play({ source: b.dataset.play }));
+  document.querySelectorAll("form[data-play]").forEach(f => f.onsubmit = e => {
+    e.preventDefault();
+    play({ source: f.dataset.play, album_artist: f.elements.artist.value });
   });
   document.querySelectorAll("button[data-out]").forEach(b => b.onclick = async () => {
     const task = await post("/api/v1/deletes/plan", { kind: "play-remove", target: b.dataset.out });

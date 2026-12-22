@@ -22,10 +22,17 @@ disc numbers and one album title. Two folders with the same artist and title
 (pressings of one album) would be one album in a music server, so there the
 title carries the edition from the folder name.
 
+Artists are as the cues credit them. A folder can be given one album artist
+instead: it goes into its cues as the album's performer, so all its disc
+images are under that name, and each track keeps the credit it had. Separate
+tracks have their artist in tags of their own, which are never written.
+
 Task kinds:
   play         {"source": a folder under the downloads folder or the music
-               root}; `plays` keeps the result. It can run again: links and
-               covers there stay, new files come in, cues are made anew.
+               root, "album_artist": a name, "" for as credited, left out to
+               keep what the folder has}; `plays` keeps the result. It can
+               run again: links and covers there stay, new files come in,
+               cues are made anew.
   play-marked  every 30 minutes: queues `play` for each folder holding a file
                named `.justplay` that was never put there (a removed one is
                not brought back by its marker).
@@ -231,9 +238,10 @@ def _unit(folder: str, source: str) -> str:
     return os.path.dirname(folder) if folder != source and DISC_DIR.match(os.path.basename(folder)) else folder
 
 
-def look(source: str, stopping=lambda: False) -> dict:
+def look(source: str, stopping=lambda: False, album_artist: str = "") -> dict:
     """What a folder holds: {"folders": {folder: {"audio", "images": [...]}},
-    "notes": [...]}. Reads only."""
+    "notes": [...]}. Reads only. `album_artist` replaces each image's own
+    album performer; the tracks keep theirs."""
     folders, notes = {}, []
     for dp, dns, fns in os.walk(source):
         dns[:] = _dirs(dns)
@@ -259,15 +267,20 @@ def look(source: str, stopping=lambda: False) -> dict:
             head = c["parsed"]["album"]
             people = {_one_line(t.get("performer")) for t, _ in tracks} - {""}
             alone = people.pop() if len(people) == 1 else ""
+            credited = _one_line(head.get("performer") or tags.get("albumartist") or tags.get("artist") or alone)
+            if album_artist and credited:
+                tracks = [({**t, "performer": _one_line(t.get("performer")) or credited}, at) for t, at in tracks]
             images.append({
                 "name": name, "tracks": tracks,
                 "title": _one_line(head.get("title") or tags.get("album") or os.path.basename(_unit(dp, source))),
-                "performer": _one_line(head.get("performer") or tags.get("albumartist") or tags.get("artist") or alone
-                                       or ("Various Artists" if people else "Unknown Artist")),
+                "performer": album_artist or credited or ("Various Artists" if people else "Unknown Artist"),
                 "genre": head.get("genre") or tags.get("genre"), "date": head.get("date") or tags.get("date"),
             })  # fmt: skip
         notes += [f"{os.path.normpath(os.path.join(rel, n))}: {f.error}" for n, f in sorted(facts.items()) if f.error]
         folders[dp] = {"audio": sorted(audio), "images": images}
+    apart = sum(len(f["audio"]) - len(f["images"]) for f in folders.values())
+    if album_artist and apart:
+        notes.append(f"separate tracks, which keep the artist in their own tags: {apart}")
     _number(folders, source)
     return {"folders": folders, "notes": notes}
 
@@ -331,10 +344,10 @@ def _link(src: str, dst: str) -> bool:
         raise
 
 
-def put(source: str, dest: str, stopping=lambda: False) -> dict:
+def put(source: str, dest: str, stopping=lambda: False, album_artist: str = "") -> dict:
     """The folder in the play folder; what was done. Nothing is written into
     the source, and no audio is written at all."""
-    seen = look(source, stopping)
+    seen = look(source, stopping, album_artist)
     if not seen["folders"]:
         raise tasks.Stopped("no audio in that folder")
     c = {"folders": len(seen["folders"]), "files": 0, "linked": 0, "images": 0, "tracks": 0, "covers": 0}
@@ -397,24 +410,34 @@ def step_put(run: tasks.Run) -> dict:
     from . import navidrome
 
     source, name = run.ctx["place"]
-    res = put(source, os.path.join(str(run.settings.play_dir), name), run.stopping)
+    artist = run.args.get("album_artist")
+    if artist is None:
+        row = run.conn.execute("SELECT album_artist FROM plays WHERE name = ?", (name,)).fetchone()
+        artist = row["album_artist"] if row else ""
+    res = put(source, os.path.join(str(run.settings.play_dir), name), run.stopping, artist)
     run.conn.execute(
-        """INSERT INTO plays (name, source, state, summary, who, updated) VALUES (?, ?, 'there', ?, ?, ?)
+        """INSERT INTO plays (name, source, state, summary, who, updated, album_artist)
+           VALUES (?, ?, 'there', ?, ?, ?, ?)
            ON CONFLICT (name) DO UPDATE SET source = excluded.source, state = excluded.state,
-               summary = excluded.summary, who = excluded.who, updated = excluded.updated""",
-        (name, source, json.dumps(res, ensure_ascii=False), run.task["who"], db.now()),
+               summary = excluded.summary, who = excluded.who, updated = excluded.updated,
+               album_artist = excluded.album_artist""",
+        (name, source, json.dumps(res, ensure_ascii=False), run.task["who"], db.now(), artist),
     )
     navidrome.request_scan(run.conn, run.settings, who=_holder(run))
     return {k: v for k, v in res.items() if isinstance(v, int)} | {"no_cover": len(res["no_cover"])}
 
 
-def queue(conn, settings, source: str, who: str = "") -> int:
-    """The task that puts a folder there; the open one when it waits already."""
+def queue(conn, settings, source: str, who: str = "", album_artist: str | None = None) -> int:
+    """The task that puts a folder there; the open one when the same waits
+    already. `album_artist`: "" for as credited, None to keep what it has."""
     path, _ = place(settings, source)
+    args = {"source": path}
+    if album_artist is not None:
+        args["album_artist"] = _one_line(album_artist)
     for t in conn.execute("SELECT id, args FROM tasks WHERE kind = ? AND state IN ('queued', 'running')", (KIND,)):
-        if json.loads(t["args"] or "{}").get("source") == path:
+        if json.loads(t["args"] or "{}") == args:
             return int(t["id"])
-    return tasks.enqueue(conn, KIND, {"source": path}, who=who)
+    return tasks.enqueue(conn, KIND, args, who=who)
 
 
 def marked(settings) -> list[str]:

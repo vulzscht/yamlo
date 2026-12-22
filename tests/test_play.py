@@ -187,6 +187,55 @@ def test_only_downloads_and_artist_folders(s, tmp_path):
     assert artists.skipped("_play", s)
 
 
+def test_one_album_artist_for_a_folder(s):
+    src = s.downloads_dir / "Discography"
+    image(src / "1 First" / "x.wav")
+    sheet(src / "1 First" / "x.cue", "x.wav", "First", "Band")
+    image(src / "2 Duo" / "y.wav")
+    sheet(src / "2 Duo" / "y.cue", "y.wav", "Duo", "Singer & Guest")
+    text = (src / "2 Duo" / "y.cue").read_text()  # a track that credits nobody has the album's credit
+    (src / "2 Duo" / "y.cue").write_text(text.replace('    PERFORMER "Singer & Guest"\n', "", 1))
+    image(src / "3 Loose" / "01 a.wav")
+    before = snapshot(src)
+
+    def credits():
+        out = {}
+        for p in (s.play_dir / "Discography").rglob("*.cue"):
+            a = cue_of(p)[1]
+            out[a["album"]["title"]] = a["album"]["performer"], {t["performer"] for t in a["files"][0]["tracks"]}
+        return out
+
+    def run(artist):
+        c = db.open_db(s.app_db)
+        play.queue(c, s, str(src), "me", artist)
+        assert Worker(s, "w").run_once() == "done"
+        row = c.execute("SELECT * FROM plays").fetchone()
+        c.close()
+        return row["album_artist"], json.loads(row["summary"])["notes"]
+
+    as_credited = {"First": ("Band", {"Band"}), "Duo": ("Singer & Guest", {"Singer & Guest"})}
+    together = {"First": ("The 'Band'", {"Band"}), "Duo": ("The 'Band'", {"Singer & Guest"})}
+    assert run(None) == ("", []) and credits() == as_credited
+    note = ["separate tracks, which keep the artist in their own tags: 1"]
+    assert run(' The "Band"\n') == ("The 'Band'", note) and credits() == together
+    assert run(None) == ("The 'Band'", note) and credits() == together  # a refresh keeps it
+    assert run("") == ("", []) and credits() == as_credited
+    assert snapshot(src) == before
+
+
+def test_one_album_artist_keeps_same_titles_apart(s):
+    src = s.downloads_dir / "Two"
+    for d, who in (("1970 Live", "Band"), ("1980 Live", "Singer")):
+        image(src / d / "x.wav")
+        sheet(src / d / "x.cue", "x.wav", "Live", who)
+    c = db.open_db(s.app_db)
+    play.queue(c, s, str(src), "me", "Band")
+    c.close()
+    assert Worker(s, "w").run_once() == "done"
+    titles = {cue_of(p)[1]["album"]["title"] for p in s.play_dir.rglob("*.cue")}
+    assert len(titles) == 2 and all(t.startswith("Live [") for t in titles)
+
+
 def test_the_marker_queues_once_and_does_not_undo_a_removal(s):
     a, b = s.downloads_dir / "Set" / "Marked", s.music_root / "Band"
     for d in (a, b):
@@ -264,6 +313,12 @@ def test_the_page_and_the_api(s):
     page = app.get("/play").text
     assert 'data-out="Rip"' in page and "1 of 1 without" in page
     assert app.get("/play", params={"in": "../"}).status_code == 404
+    named = app.post("/api/v1/play", json={"source": "downloads/Rip", "album_artist": "<Band>"}).json()["task"]
+    assert app.post("/api/v1/play", json={"source": "downloads/Rip"}).json()["task"] != named
+    assert Worker(s, "w").run_once() == Worker(s, "w").run_once() == "done"
+    assert app.get("/api/v1/play").json()["there"][0]["album_artist"] == "<Band>"
+    assert "<Band>" not in app.get("/play").text
+    assert app.post("/api/v1/play", json={"source": "downloads/Rip", "album_artist": "x" * 201}).status_code == 422
 
 
 def test_off_without_a_play_folder(settings):

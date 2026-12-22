@@ -58,7 +58,8 @@ of an artist goes into the music server as it is, with no tagging and no
 review. The audio is hard-linked and never written, so a torrent goes on
 seeding; each disc image gets a UTF-8 cue sheet that names it, so a server
 that reads cue sheets plays it as tracks; each album gets a cover from its
-own images. Taking a folder out is a delete a person runs.
+own images. Artists are as the cues credit them, or one album artist typed
+for the whole folder. Taking a folder out is a delete a person runs.
 
 ## Run
 
