@@ -28,6 +28,7 @@
   <div class="muted">yet another music library organizer · {{ s.version }}</div>
   {{ how([
   "<a href='/queue'>Queue</a>: new artist folders are scanned in and run one artist at a time (identify, tag, import). An artist that stops waits there with the reason.",
+  "<a href='/cleanup'>Clean-up</a>: before a stopped artist runs again, what can go: files the downloads have too, and broken ones.",
   "<a href='/review'>Review</a>: the albums the tagger did not take. Pick a release for each (or none, or by hand), then import the picked ones.",
   "<a href='/library'>Library</a>: check every album against its release; re-match the suspects and the albums imported as-is.",
   "<a href='/split-albums'>Split albums</a>: give each album a folder of its own and one album artist.",
@@ -58,6 +59,7 @@
     {% endif %}
   </dl>
   <p><a href="/queue">Queue</a>: the artists, what runs, what stopped</p>
+  <p><a href="/cleanup">Clean-up</a>: spare copies and broken files of the artists that wait, and where their torrents came from</p>
   <p><a href="/play">Just play</a>: folders played as they are, disc images as tracks</p>
   <p><a href="/settings/tokens">Agent tokens</a>: for programs that use the API</p>
   <p><a href="/review">Review</a>: the albums the tagger did not take, their picks and imports</p>
