@@ -8,7 +8,8 @@ The hash, by container:
              (ID3v1, APEv2, Lyrics3): the MPEG frames themselves, the
              Xing/LAME info frame included
   m4a/mp4    MD5 of the mdat payload
-  else       MD5 of ffmpeg's decoded PCM
+  else       MD5 of ffmpeg's decoded PCM (wvunpack's for a WavPack behind a
+             disc image, see wv_image)
 
 The decode rules decide what a file that fails a full decode gets: "stop"
 (a person looks at it), or "ignored: <why>" for damage that is only in the
@@ -22,12 +23,15 @@ import os
 import struct
 import subprocess
 import threading
+from typing import NamedTuple
 
 from mutagen.flac import FLAC
+from mutagen.wavpack import WavPackInfo
 
 from .text import LOSSLESS_CODECS, alac_empty_tail, ext_of
 
 MAX_BAD_FRAMES = 5
+WV_SEARCH = 1 << 20  # how far wvunpack itself looks for the first block
 
 
 def md5_span(fh, start: int, end: int) -> str:
@@ -106,6 +110,67 @@ def tags_only(path: str) -> bool:
     return end <= start or (len(rest) == 128 and rest[:3] == b"TAG")
 
 
+class WvImage(NamedTuple):
+    offset: int  # of the first WavPack block
+    rate: int
+    channels: int
+    bits: int
+    frames: int
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / self.rate
+
+
+def wv_image(path: str) -> WvImage | None:
+    """The audio of an .iso.wv: an ISO 9660 disc image, with scans and a cue
+    in it, whose WavPack begins within its first MiB. wvunpack skips to the
+    audio; ffmpeg and mutagen do not. None for any other file, a plain
+    WavPack included. The name does not tell: some are only called .wv."""
+    if ext_of(path) != "wv":
+        return None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(WV_SEARCH)
+            if head.startswith(b"wvpk"):
+                return None
+            i = head.find(b"wvpk")
+            while i >= 0:
+                h = head[i : i + 32]
+                fh.seek(i + 8 + int.from_bytes(h[4:8], "little"))
+                version = int.from_bytes(h[8:10], "little")
+                # a real block: a known version, and the next one where its length says
+                if len(h) == 32 and 0x402 <= version <= 0x410 and fh.read(4) == b"wvpk":
+                    flags = int.from_bytes(h[24:28], "little")
+                    fh.seek(i)
+                    info = WavPackInfo(fh)
+                    if flags & 0x80 or info.bits_per_sample not in (16, 24, 32):
+                        return None  # floating point, DSD: not handled
+                    frames = round(info.length * info.sample_rate)
+                    return WvImage(i, info.sample_rate, int(info.channels), info.bits_per_sample, frames)
+                i = head.find(b"wvpk", i + 1)
+    except Exception:  # noqa: BLE001 -- not readable as one: the caller's decoder says what it is
+        return None
+    return None
+
+
+def wv_pcm_md5(path: str) -> tuple[str, str]:
+    """(MD5 of the PCM as wvunpack decodes it, "") or ("", its complaint)."""
+    h = hashlib.md5()
+    p = subprocess.Popen(["wvunpack", "-q", "-r", path, "-o", "-"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+    err = []
+    t = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
+    t.start()
+    while b := p.stdout.read(8 << 20):
+        h.update(b)
+    rc = p.wait(timeout=1800)
+    t.join()
+    if rc != 0:
+        return "", " ".join(err[0].decode("utf-8", "replace").split())[:200] or f"wvunpack: {rc}"
+    return h.hexdigest(), ""
+
+
 def decodes_without_tags(path: str) -> bool:
     """Decode a FLAC or MP3 with its ID3v2 head and ID3v1/APEv2/Lyrics3 tail
     cut off, streamed to the decoder; the file is not changed. An ID3 tag in
@@ -160,6 +225,8 @@ def decodes_without_tags(path: str) -> bool:
 
 
 def pcm_md5(path: str) -> str | None:
+    if wv_image(path):
+        return wv_pcm_md5(path)[0] or None
     r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-f", "md5", "-"],
                        capture_output=True, timeout=1800)  # fmt: skip
     out = r.stdout.decode().strip()
@@ -188,6 +255,9 @@ def audio_hash(path: str) -> tuple[str, str]:
                 return "mdat", md5_span(fh, a, b)
     except Exception:  # noqa: BLE001 -- fall through to a decode
         pass
+    if wv_image(path):
+        got, why = wv_pcm_md5(path)
+        return ("pcm-md5", got) if got else ("error", why)
     r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-f", "md5", "-"],
                        capture_output=True, timeout=1800)  # fmt: skip
     out = r.stdout.decode().strip()

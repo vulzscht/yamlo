@@ -34,8 +34,9 @@ import re
 from collections import defaultdict
 from urllib.parse import urlsplit
 
-from . import db, deletes, tasks
+from . import db, decode, deletes, tasks
 from .artists import measure, skipped
+from .audio import wv_image
 from .beetsplug.keepextras import _bdecode
 from .text import AUDIO_EXTS, ext_of, junk_name
 
@@ -65,7 +66,11 @@ def artists(conn, settings) -> list[dict]:
         if r["status"].split(":")[0] not in STATUSES or skipped(r["name"], settings) or os.sep in r["name"]:
             continue
         if os.path.isdir(artist_dir(settings, r["name"])):
-            out.append({**{k: r[k] for k in r.keys()}, "stops": len(stops(settings, r["name"]))})
+            n = len(stops(settings, r["name"]))
+            seen = conn.execute("SELECT summary FROM cleanups WHERE artist = ?", (r["name"],)).fetchone()
+            if seen:  # the check may have found some of them good
+                n = min(n, json.loads(seen["summary"])["broken"])
+            out.append({**{k: r[k] for k in r.keys()}, "stops": n})
     return out
 
 
@@ -305,7 +310,9 @@ def look(settings, artist: str, stopping=lambda: False) -> dict:
     downloads = os.path.realpath(str(settings.downloads_dir)) if settings.downloads_dir else ""
     same = twins(mine, files_of(downloads), stopping) if downloads and os.path.isdir(downloads) else []
     kept = {s["path"]: s["kept"]["path"] for s in same}
-    bad = [b for b in stops(settings, artist) if b[0] in mine]
+    # a WavPack behind a disc image stopped the decode before yamlo could read
+    # one: tested again, so a good file is never offered as broken
+    bad = [b for b in stops(settings, artist) if b[0] in mine and not (wv_image(b[0]) and decode.check(b[0]).ok)]
     found = torrents(settings, artist, mine)
     folders = defaultdict(list)
     for path, size, error in bad:

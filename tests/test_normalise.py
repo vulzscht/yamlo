@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 
-from yamlo import audio, fixtures
+from yamlo import audio, decode, fixtures
 from yamlo.normalise import apply as ap
 from yamlo.normalise.cue import decode_cue, parse_cue_text, resolve
 from yamlo.normalise.pcm import mp3_frames
@@ -142,6 +142,57 @@ def test_split_lossless_image(share, ctx, album, ext):
     listing.write_text("".join(f"file '{t}'\n" for t in tracks))
     fixtures.ffmpeg("-f", "concat", "-safe", "0", "-i", str(listing), "-c:a", "pcm_s16le", str(joined))
     assert pcm(joined) == whole
+
+
+def behind_a_disc_image(wv, out, cue_text=""):
+    """An .iso.wv: an ISO 9660 image's first sectors, the WavPack, a scan."""
+    from mutagen.apev2 import APEv2
+
+    front = b"\0" * 32768 + b"\x01CD001\x01" + b"BACK.JPG;1 wvpk not a block"
+    out.write_bytes(front.ljust(55296, b"\0") + wv.read_bytes() + b"\0" * 700 + b"\xff\xd8 a scan" * 99)
+    tags = APEv2()
+    tags["Album"] = "In A Disc Image"
+    if cue_text:
+        tags["Cuesheet"] = cue_text
+    tags.save(str(out))
+
+
+@needs_tools
+@pytest.mark.parametrize("name", ["image.iso.wv", "only called.wv"])
+def test_a_wavpack_behind_a_disc_image_decodes_and_splits(share, ctx, name):
+    album = share / "Fixture Artist" / "2002 - WavPack Image"
+    plain, image = album / "image.wv", album / name
+    whole, h = pcm(plain), audio.audio_hash(str(plain))
+    behind_a_disc_image(plain, image, (album / "image.cue").read_text())
+    plain.unlink()
+    (album / "image.cue").unlink()
+    r = decode.check(str(image))
+    assert (r.codec, r.error, r.ok) == ("wavpack", None, True)
+    assert audio.audio_hash(str(image)) == h and pcm(image) == whole
+    ops = ops_for(share, album.name)
+    assert [(o["op"], o["src"], round(o["duration"], 1)) for o in ops] == [("split", name, 12.7)]
+    assert ap.apply(ops, ctx) == {("split", "ok"): 1}
+    tracks = sorted(album.glob("*.wv"))
+    assert [t.name for t in tracks] == ["01 - One.wv", "02 - Two.wv", "03 - Three.wv"]
+    joined, listing = share / "joined.wav", share / "list.txt"
+    listing.write_text("".join(f"file '{t}'\n" for t in tracks))
+    fixtures.ffmpeg("-f", "concat", "-safe", "0", "-i", str(listing), "-c:a", "pcm_s16le", str(joined))
+    assert pcm(joined) == whole
+
+
+@needs_tools
+def test_a_damaged_wavpack_behind_a_disc_image_still_stops(share):
+    album = share / "Fixture Artist" / "2002 - WavPack Image"
+    image = album / "image.iso.wv"
+    behind_a_disc_image(album / "image.wv", image)
+    at = 55296 + (album / "image.wv").stat().st_size // 2
+    with open(image, "r+b") as fh:
+        fh.seek(at)
+        fh.write(b"\x5a" * 400)
+    r = decode.check(str(image))
+    assert r.error is None and not r.ok and r.decode_error
+    assert audio.decode_verdict(r.path, r.size, r.codec, r.error) == "stop"
+    assert audio.audio_hash(str(image))[0] == "error"
 
 
 @needs_tools

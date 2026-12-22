@@ -6,9 +6,9 @@ import json
 import os
 import subprocess
 
-import mutagen
 from mutagen.flac import FLAC
 
+from ..audio import wv_image
 from ..text import alac_empty_tail, ext_of
 
 
@@ -49,12 +49,6 @@ def probe(path: str) -> tuple[int, int, int]:
     return int(s["sample_rate"]), int(s["channels"]), bits
 
 
-def ffmpeg_reads(src: str) -> bool:
-    rc, _, _ = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
-                    "-of", "csv=p=0", src], timeout=60)  # fmt: skip
-    return rc == 0
-
-
 def md5_range(path: str, start: int, end: int) -> str:
     h = hashlib.md5()
     with open(path, "rb") as fh:
@@ -72,12 +66,14 @@ def md5_range(path: str, start: int, end: int) -> str:
 def decode_raw(src: str, dst: str) -> tuple[int, int, int, int, str]:
     """The source's PCM as signed little-endian at its own bit depth, into
     dst. Returns (rate, channels, bits, frames, MD5 of the PCM)."""
-    if src.lower().endswith(".iso.wv") or (ext_of(src) == "wv" and not ffmpeg_reads(src)):
-        f = mutagen.File(src)
-        rate, ch, bits = f.info.sample_rate, f.info.channels, f.info.bits_per_sample
+    image = wv_image(src)
+    if image:
+        rate, ch, bits = image.rate, image.channels, image.bits
         rc, _, err = run(["wvunpack", "-q", "-y", "-r", src, "-o", dst])
         if rc != 0:
             raise RuntimeError(f"wvunpack: {err.strip()[:300]}")
+        if os.path.getsize(dst) != image.frames * ch * bits // 8:
+            raise RuntimeError(f"wvunpack: {os.path.getsize(dst)} bytes for {image.frames} samples")
     else:
         rate, ch, bits = probe(src)
         if bits not in (16, 24, 32):

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import mutagen
 
+from ..audio import wv_image
 from ..text import AUDIO_EXTS, SKIP_DIRS, TO_FLAC, ext_of, junk_name, mojibake, read_tags, run
 from .cue import choose_cue, decode_cue, embedded_cue_text, flac_cuesheet, parse_cue_text, resolve
 
@@ -43,14 +44,18 @@ def file_facts(path: str) -> Facts:
         f = mutagen.File(path)
     except Exception:  # noqa: BLE001  (unreadable to mutagen: try ffprobe)
         f = None
+    image = wv_image(path)  # mutagen sees its tags at most, never its audio
+    if f is None and image:
+        return Facts(codec="wavpack", lossless=True, duration=image.seconds)
     if f is not None:
         _, tags, _, cue = read_tags(f)
         kind = next(
             (m for m in (mojibake(tags.get(k, "")) for k in ("artist", "albumartist", "album", "title")) if m), ""
         )
-        codec = type(f).__name__.lower()
+        codec = "wavpack" if image else type(f).__name__.lower()
+        length = image.seconds if image else getattr(f.info, "length", None)
         return Facts(codec=codec, lossless=ext_of(path) in TO_FLAC or codec not in ("mp3", "oggvorbis", "opus", "asf"),
-                     duration=getattr(f.info, "length", None), mojibake=kind, cuesheet=cue)  # fmt: skip
+                     duration=length, mojibake=kind, cuesheet=cue)  # fmt: skip
     rc, out, _ = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
                       "stream=codec_name:format=duration", "-of", "json", path])  # fmt: skip
     if rc != 0:

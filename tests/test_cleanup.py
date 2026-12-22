@@ -12,7 +12,7 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from yamlo import cleanup, db, deletes, tasks
+from yamlo import cleanup, db, decode, deletes, tasks
 from yamlo.web import create_app
 from yamlo.worker import Worker
 
@@ -270,3 +270,19 @@ def test_the_pages_and_the_api(s):
     assert app.get("/deletes", params={"task": t}).status_code == 200
     d = app.get("/api/v1/deletes").json()
     assert "clean-up" in json.dumps(d) and (band / "R <b>" / "a.flac").is_file()
+
+
+def test_a_wavpack_the_old_decode_could_not_read_is_tested_again(s, monkeypatch):
+    from test_wv_image import wv_blocks
+
+    band = s.music_root / "Band"
+    for n in ("good.iso.wv", "bad.iso.wv"):
+        put(band / n, b"\0" * 40000 + wv_blocks())
+    stopped(s, band / "good.iso.wv", band / "bad.iso.wv")
+    monkeypatch.setattr(decode, "check", lambda p: decode.Result(p, 1, "wavpack", ok="good" in p))
+    c = db.open_db(s.app_db)
+    assert [a["stops"] for a in cleanup.artists(c, s)] == [2]
+    result, summary = check(s)
+    assert [os.path.basename(f["path"]) for b in result["broken"] for f in b["files"]] == ["bad.iso.wv"]
+    assert summary["broken"] == 1 and [a["stops"] for a in cleanup.artists(c, s)] == [1]
+    c.close()
