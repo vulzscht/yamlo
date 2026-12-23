@@ -283,6 +283,41 @@ def flac_ok(path: str) -> bool:
     return r.returncode == 0
 
 
+def flac_short(path: str) -> int:
+    """How many samples a FLAC ends short of what its header says, when that
+    is all there is to say against it: no MD5 in the header (the encoder never
+    finished it), every frame decodes, and less than one frame is missing, so
+    none was lost on the way. 0 for any other file."""
+    try:
+        info = FLAC(path).info
+    except Exception:  # noqa: BLE001 -- not a FLAC mutagen reads
+        return 0
+    if info.md5_signature or not info.total_samples or info.bits_per_sample not in (16, 24):
+        return 0
+    r = subprocess.run(["flac", "-t", "-s", path], capture_output=True, timeout=1800)
+    lines = [ln for ln in r.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+    if r.returncode == 0 or len(lines) != 1 or "number of samples is smaller than" not in lines[0]:
+        return 0
+    fmt, width = ("s16le", 2) if info.bits_per_sample == 16 else ("s24le", 3)
+    p = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0",
+                          "-f", fmt, "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # fmt: skip
+    said: list[bytes] = []
+    t = threading.Thread(target=lambda: said.append(p.stderr.read()), daemon=True)
+    t.start()
+    n = 0
+    while b := p.stdout.read(1 << 20):
+        n += len(b)
+    rc = p.wait(timeout=1800)
+    t.join()
+    missing = info.total_samples - n // (width * info.channels)
+    return missing if rc == 0 and not b"".join(said).strip() and 0 < missing < info.max_blocksize else 0
+
+
+def flac_sound(path: str) -> bool:
+    """A FLAC whose audio is whole, by the rules the decode goes by."""
+    return flac_ok(path) or decodes_without_tags(path) or flac_short(path) > 0
+
+
 def bad_packets(path: str) -> tuple[int, list[str]]:
     """How many packets ffmpeg fails to decode, and its error lines: one per
     bad frame ("Error submitting packet to decoder", "Decoding error");
@@ -311,6 +346,8 @@ def decode_verdict(path: str, size: int, codec: str, scan_err: str | None) -> st
         return "stop"
     if ext_of(path) in ("flac", "mp3") and decodes_without_tags(path):
         return "ignored: bad tags, audio clean without them"
+    if ext_of(path) == "flac" and (short := flac_short(path)):
+        return f"ignored: ends {short} samples early, less than one frame"
     if codec in LOSSLESS_CODECS and codec != "alac":
         return "stop"
     n, lines = bad_packets(path)

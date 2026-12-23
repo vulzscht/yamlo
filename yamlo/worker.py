@@ -27,6 +27,7 @@ from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
     audit,
+    bring,  # noqa: F401  (registers the compare, bring and put-back kinds and the replaced delete kind)
     cleanup,  # noqa: F401  (registers the cleanup kind and the clean-up delete kind)
     covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
     db,

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import mutagen
 
 from ..audio import wv_image
+from ..links import inode
 from ..text import AUDIO_EXTS, SKIP_DIRS, TO_FLAC, ext_of, junk_name, mojibake, read_tags, run
 from .cue import choose_cue, decode_cue, embedded_cue_text, flac_cuesheet, parse_cue_text, resolve
 
@@ -69,11 +70,14 @@ def file_facts(path: str) -> Facts:
     return Facts(codec=codec, lossless=codec in LOSSLESS_PROBED, duration=dur)
 
 
-def linked(path: str) -> bool:
+def linked(path: str, ours: set[tuple[int, int]] = frozenset()) -> bool:
     """A file with another name elsewhere (a torrent client's or a download
-    manager's copy): never written, never moved out."""
+    manager's copy): never written, never moved out. `ours`: inodes of the
+    downloads folder (links.py), whose names here may move, and which the run
+    copies before anything writes."""
     try:
-        return os.stat(path).st_nlink > 1
+        st = os.stat(path)
+        return st.st_nlink > 1 and inode(st) not in ours
     except OSError:
         return False
 
@@ -125,7 +129,7 @@ def find_images(dp: str, names_here: list[str], audio: set[str], facts: dict[str
     return images
 
 
-def plan_dir(dp: str) -> list[dict]:
+def plan_dir(dp: str, ours: set[tuple[int, int]] = frozenset()) -> list[dict]:
     try:
         names_here = sorted(os.listdir(dp))
     except OSError as e:
@@ -140,7 +144,7 @@ def plan_dir(dp: str) -> list[dict]:
     for disc, img in enumerate(img_names, 1):
         c = choose_cue(images[img])
         f = facts.get(img) or Facts()
-        if linked(os.path.join(dp, img)):
+        if linked(os.path.join(dp, img), ours):
             ops.append({"op": "skip", "dir": dp, "src": img, "why": "hard link: left as it is"})
             used.add(img)
             continue
@@ -167,7 +171,7 @@ def plan_dir(dp: str) -> list[dict]:
             used.add(n)  # left as it is
             continue
         f = facts[n]
-        if linked(os.path.join(dp, n)):
+        if linked(os.path.join(dp, n), ours):
             ops.append({"op": "skip", "dir": dp, "src": n, "why": "hard link: left as it is"})
         elif f.error:
             ops.append({"op": "skip", "dir": dp, "src": n, "why": f"unreadable: {f.error}"})
@@ -182,7 +186,7 @@ def plan_dir(dp: str) -> list[dict]:
     # tags in the wrong code page
     for n in sorted(audio - used):
         f = facts[n]
-        if f.mojibake and linked(os.path.join(dp, n)):
+        if f.mojibake and linked(os.path.join(dp, n), ours):
             ops.append({"op": "skip", "dir": dp, "src": n, "why": "hard link: tags not written"})
         elif f.mojibake in ("cp1251", "utf8"):
             ops.append({"op": "retag", "dir": dp, "src": n})
@@ -202,12 +206,12 @@ def folders_under(roots: list[str]) -> list[str]:
     return out
 
 
-def plan(roots: list[str], out_dir: str, share_root: str) -> list[dict]:
+def plan(roots: list[str], out_dir: str, share_root: str, ours: set[tuple[int, int]] = frozenset()) -> list[dict]:
     """Plan every folder under the roots; writes plan.json, plan.tsv, plan.md
     in out_dir and returns the ops."""
     ops = []
     for dp in folders_under(roots):
-        ops.extend(plan_dir(dp))
+        ops.extend(plan_dir(dp, ours))
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:
         json.dump(ops, fh, ensure_ascii=False, indent=0)

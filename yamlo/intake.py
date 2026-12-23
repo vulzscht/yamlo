@@ -35,7 +35,7 @@ import csv
 import os
 import time
 
-from . import tasks
+from . import links, tasks
 from .pipeline import Locked, Stop, lock, lock_holder, make_beets, work_dir
 
 KIND = "intake"
@@ -60,22 +60,6 @@ def _rows(path: str) -> int:
         return 0
 
 
-def downloads_inodes(root: str) -> set[tuple[int, int]]:
-    """(device, inode) of every file under the downloads folder that has
-    another link."""
-    ino = set()
-    for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in SKIP_DIRS]
-        for n in fns:
-            try:
-                st = os.lstat(os.path.join(dp, n))
-            except OSError:
-                continue
-            if st.st_nlink > 1:
-                ino.add((st.st_dev, st.st_ino))
-    return ino
-
-
 def open_library(beets):
     """beets' library, with yamlo's beets config loaded (in this process:
     the write half uses beets' own `try_write`)."""
@@ -91,7 +75,7 @@ def open_library(beets):
 def write_deferred(lib, downloads: str, dry_run: bool = False, stopping=lambda: False) -> dict:
     """The write half (see the module's docstring). Each item written is
     stored at once, so an interrupted run goes on where it was."""
-    seeded = downloads_inodes(downloads)
+    seeded = links.shared(downloads)
     todo = [i for i in lib.items("intake:lidarr") if not i.get("intake_written")]
     written = waiting = failed = 0
     problems: list[str] = []

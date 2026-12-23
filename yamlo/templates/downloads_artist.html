@@ -1,0 +1,170 @@
+{% from "_how.html" import how -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo downloads: {{ a.artist }}</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --warn: #b54708; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1300px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); } .ok { color: var(--ok); } .warn { color: var(--warn); }
+    table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
+    th { font-weight: 600; font-size: 13px; color: var(--muted); }
+    input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
+    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
+    #msg { min-height: 1.5em; }
+    a { color: inherit; }
+    .nowrap { white-space: nowrap; }
+    .wrap { overflow-x: auto; }
+    td.n, th.n { text-align: right; }
+    h2 { font-size: 17px; margin: 26px 0 6px; }
+    select { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+    input[type="text"] { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+    #bar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 10px 0; margin-top: 20px; }
+    td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
+  </style>
+<body>
+<main>
+  <h1>{{ a.artist }}</h1>
+  <p class="muted"><a href="/">yamlo</a> · <a href="/downloads">Downloads</a>{% if a.status %} · {{ a.status }}{% endif %}{% if a.updated %} · compared {{ a.updated }}{% endif %}</p>
+  {{ how([
+  "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked are the releases that add something: at least a quarter of their tracks is nowhere yet, or one is broken in the old folder. Of several pressings of an album, one is ticked.",
+  "<b>drop</b> sets an old release aside, so the import takes the new one only. Its line says which tracks would be lost, counting what is ticked, the library, and the old releases that stay.",
+  "Run the artist on <a href='/queue'>Queue</a> and look at the result.",
+  "Then <b>plan the delete</b> of what was set aside; you read the list and run it on <a href='/deletes'>Deletes</a>. Until then <b>put back</b> undoes it."],
+  note="The import splits a disc image straight from its link. Separate tracks get their own copy just before they are tagged, so the seeded files never change. A match is the same audio, or the same title and a length within 4 seconds: it does not say that it is the same master.") }}
+  <p id="msg" class="muted"></p>
+  <p><button id="compare">{{ "compare again" if a.summary else "compare" }}</button>
+    {% if rest %}<select id="also" aria-label="Another folder of the downloads"><option value="">with another folder of the downloads…</option>{% for f in rest %}<option>{{ f }}</option>{% endfor %}</select>{% endif %}</p>
+  {% if a.ran_before %}<p class="warn">{{ a.artist }} was imported before. New releases go into a folder of their own, "{{ a.target }}", which gets its own line on the Queue.</p>{% endif %}
+  {% if a.aside %}
+  <h2>Set aside ({{ a.aside|length }})</h2>
+  <div class="wrap"><table>
+    {% for x in a.aside %}<tr><td>{{ x.folder }}</td><td class="n">{{ x.audio }} audio</td><td class="n">{{ "%.2f"|format(x.bytes / 1e9) }} GB</td><td class="nowrap">{% if not a.ran_before %}<button data-back="{{ x.folder }}">put back</button>{% endif %}</td></tr>{% endfor %}
+  </table></div>
+  {% if a.status in ("imported", "parked", "freed") %}<p><button id="plan">plan the delete</button></p>{% else %}<p class="muted">The delete can be planned once {{ a.artist }} is imported.</p>{% endif %}
+  {% endif %}
+  {% if not a.summary %}<p class="muted">Not compared yet.</p>{% else %}
+  <h2>In the downloads ({{ r.new|length }})</h2>
+  {% if r.new %}
+  <div class="wrap"><table>
+    <tr><th>Bring in</th><th>Release</th><th class="n">Tracks</th><th class="n">GB</th><th>Format</th><th>New tracks</th><th class="n">In the old folder</th><th class="n">In the library</th></tr>
+    {% for i in order %}{% set x = r.new[i] %}
+    <tr>
+      <td>{% if x.here %}<span class="ok">brought in</span>{% elif x.unfinished %}<span class="warn">not finished</span>{% else %}<input type="checkbox" data-bring="{{ i }}" aria-label="Bring in {{ x.folder }}"{% if x.pick %} checked{% endif %}>{% endif %}</td>
+      <td>{{ x.folder }}</td><td class="n">{{ x.tracks }}</td><td class="n">{{ "%.2f"|format(x.bytes / 1e9) }}</td><td>{{ x.codecs }}</td>
+      <td>{% if x.fresh %}<details><summary>{{ x.fresh|length }}{% if x.other_length %} <span class="muted">({{ x.other_length }} with another length)</span>{% endif %}{% if x.mends %} <span class="ok">{{ x.mends }} broken in the old folder</span>{% endif %}</summary>{% for t in x.fresh %}{{ t }}<br>{% endfor %}</details>{% elif x.same == x.audio %}<span class="muted">none: the same files</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+      <td class="n">{{ x.old or "" }}</td><td class="n">{{ x.library or "" }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">No folder of the downloads is named after this artist. Choose one above.</p>{% endif %}
+  <h2>Old releases ({{ r.old|length }})</h2>
+  {% if r.old %}
+  <div class="wrap"><table>
+    <tr><th>Drop</th><th>Release</th><th class="n">Tracks</th><th class="n">GB</th><th>Format</th><th>If dropped, with what is ticked and what stays</th></tr>
+    {% for x in r.old %}
+    <tr>
+      <td>{% if not x.whole and not a.ran_before %}<input type="checkbox" data-drop="{{ loop.index0 }}" aria-label="Drop {{ x.folder }}">{% endif %}</td>
+      <td>{{ "the artist's folder itself" if x.whole else x.folder }}{% if x.broken %} <span class="bad">{{ x.broken }} broken</span>{% endif %}</td>
+      <td class="n">{{ x.tracks }}</td><td class="n">{{ "%.2f"|format(x.bytes / 1e9) }}</td><td>{{ x.codecs }}</td>
+      <td data-says="{{ loop.index0 }}"></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  <p><button id="covered">tick the old ones that lose nothing</button></p>
+  {% else %}<p class="muted">None.</p>{% endif %}
+  <div id="bar"><button id="go">bring in and set aside</button> <span id="sum" class="muted"></span></div>
+  {% endif %}
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  const say = (text, bad) => { msg.textContent = text; msg.className = bad ? "bad" : "muted"; };
+  async function post(url, body) {
+    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { say(j.detail || r.status, true); return null; }
+    return j.task;
+  }
+  async function wait(task) {
+    for (;;) {
+      await new Promise(ok => setTimeout(ok, 2000));
+      const t = await fetch(`/api/v1/tasks/${task}`).then(x => x.json()).catch(() => null);
+      if (t && !["queued", "running"].includes(t.state)) return t;
+    }
+  }
+  const at = `/api/v1/downloads/${encodeURIComponent({{ a.artist|tojson }})}`;
+  const fresh = {{ r.new|tojson }}, old = {{ r.old|tojson }};
+  const all = q => [...document.querySelectorAll(q)];
+  async function follow(task) {
+    if (!task) return;
+    say(`working (task ${task}); the page reloads when it is done`);
+    const t = await wait(task);
+    if (t.state === "done") location.reload(); else say(t.error || t.note || t.state, true);
+  }
+  document.getElementById("compare").onclick = async () => {
+    const also = document.getElementById("also")?.value;
+    follow(await post(`${at}/compare`, { also: also ? [also] : [] }));
+  };
+  all("button[data-back]").forEach(b => b.onclick = async () => follow(await post(`${at}/put-back`, { folder: b.dataset.back })));
+  const plan = document.getElementById("plan");
+  if (plan) plan.onclick = async () => {
+    const task = await post("/api/v1/deletes/plan", { kind: "replaced", target: {{ a.artist|tojson }} });
+    if (task) location.href = `/deletes?task=${task}`;
+  };
+  const picked = kind => all(`input[data-${kind}]:checked`).map(i => +i.dataset[kind]);
+  // what an old release would lose: tracks nothing else has, and tracks only a lossy file has
+  function loses(o, have, dropped) {
+    const kept = ([, by, shelf, , beside]) => shelf || by.some(i => have.has(i)) || beside.some(i => !dropped.has(i));
+    const left = o.rows.filter(r => !kept(r));
+    return { gone: left.map(r => r[0]), could: left.filter(r => r[1].length).length, lossy: o.rows.filter(r => !r[3] && kept(r)).length };
+  }
+  const coming = () => new Set([...picked("bring"), ...fresh.flatMap((r, i) => r.here ? [i] : [])]);
+  function show() {
+    const have = coming(), dropped = new Set(picked("drop"));
+    all("td[data-says]").forEach(td => {
+      const { gone, could, lossy } = loses(old[+td.dataset.says], have, dropped);
+      const wasOpen = td.querySelector("details")?.open;
+      td.replaceChildren();
+      if (gone.length) {
+        const d = document.createElement("details"), s = document.createElement("summary");
+        s.textContent = `loses ${gone.length} tracks` + (could ? `; ${could} of them are in releases not ticked above` : ", which are nowhere else"); s.className = "warn"; d.open = !!wasOpen;
+        d.append(s, ...gone.flatMap(t => [t, document.createElement("br")])); td.append(d);
+      } else { const s = document.createElement("span"); s.className = "ok"; s.textContent = "loses nothing"; td.append(s); }
+      if (lossy) { const s = document.createElement("div"); s.className = "warn"; s.textContent = `${lossy} only as a lossy file`; td.append(s); }
+    });
+    const b = picked("bring"), d = picked("drop"), n = d.reduce((k, i) => k + loses(old[i], have, dropped).gone.length, 0);
+    const gb = b.reduce((k, i) => k + fresh[i].bytes, 0) / 1e9;
+    document.getElementById("sum").textContent = `${b.length} releases to bring in (${gb.toFixed(1)} GB, as links), ${d.length} old ones to set aside` + (n ? `, losing ${n} tracks` : "");
+    document.getElementById("go").disabled = !b.length && !d.length;
+  }
+  if (document.getElementById("go")) {
+    all("input[data-bring], input[data-drop]").forEach(i => i.onchange = show);
+    show();
+    const covered = document.getElementById("covered");
+    if (covered) covered.onclick = () => {
+      // one at a time, so of two copies one stays; those with broken files first
+      const have = coming(), dropped = new Set(), rows = all("input[data-drop]");
+      rows.sort((a, b) => old[+b.dataset.drop].broken - old[+a.dataset.drop].broken).forEach(i => {
+        const n = +i.dataset.drop; dropped.add(n);
+        const safe = [...dropped].every(d => { const l = loses(old[d], have, dropped); return !l.gone.length && !l.lossy; });
+        i.checked = safe; if (!safe) dropped.delete(n);
+      });
+      show();
+    };
+    document.getElementById("go").onclick = async () => follow(await post(`${at}/bring`, {
+      bring: picked("bring").map(i => fresh[i].folder), drop: picked("drop").map(i => old[i].folder) }));
+  }
+  const waiting = {{ a.open|tojson }};
+  if (waiting.length) follow(waiting[waiting.length - 1].task);
+</script>
+</body>
+</html>

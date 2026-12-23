@@ -1045,9 +1045,9 @@ def seeded_count(settings, paths: list[str]) -> int | None:
     is under the downloads folder (None when no downloads folder is set)."""
     if not settings.downloads_dir or not os.path.isdir(settings.downloads_dir):
         return None
-    from .intake import downloads_inodes
+    from .links import shared
 
-    seeded = downloads_inodes(str(settings.downloads_dir))
+    seeded = shared(str(settings.downloads_dir))
     return sum((st.st_dev, st.st_ino) in seeded for st in map(os.stat, paths))
 
 

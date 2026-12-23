@@ -17,7 +17,7 @@ import csv
 import os
 from datetime import UTC, datetime
 
-from .audio import decodes_without_tags, flac_ok, m4a_codec, pcm_md5
+from .audio import flac_sound, m4a_codec, pcm_md5
 
 
 def find(folder: str) -> tuple[list[str], list[str]]:
@@ -44,7 +44,7 @@ def remove_alac_twins(folder: str, log_path: str, tree: bool = True, apply: bool
     alac_dirs = {os.path.dirname(a) for a in alacs}
     flac_dirs = set()
     for d in {os.path.dirname(f) for f in flacs} & alac_dirs:
-        if all(flac_ok(f) or decodes_without_tags(f) for f in flacs if os.path.dirname(f) == d):
+        if all(flac_sound(f) for f in flacs if os.path.dirname(f) == d):
             flac_dirs.add(d)
     # beside a sound FLAC an unreadable .m4a goes too (no moov); one that
     # reads as another codec (AAC) stays

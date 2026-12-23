@@ -61,6 +61,16 @@ that way, another one is needed) or they differ (the file went bad here, the
 same torrent fixes it). It links the page each torrent came from. What the
 person takes of it becomes a delete a person runs on `/deletes`.
 
+The Downloads page (`/downloads`) holds the releases of the downloads folder
+against an artist's old folder and the library, track by track: the same
+audio, or the same title and a length within four seconds; the tracks of a
+disc image count by its cue sheet. A person picks what to bring in and which
+old releases to drop. What comes in is hard links, so it takes no space and
+the torrents go on seeding: the import splits an image straight from its
+link, and gives a separate track its own copy just before it tags it. An old
+release that is dropped is set aside first; its delete is planned once the
+artist is imported, and a person runs it on `/deletes`.
+
 The Just play page (`/play`) is the short way: a folder of the downloads or
 of an artist goes into the music server as it is, with no tagging and no
 review. The audio is hard-linked and never written, so a torrent goes on

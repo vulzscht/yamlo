@@ -64,7 +64,7 @@ import re
 
 from . import library, tasks
 from . import library_files as lf
-from .audio import audio_hash, decodes_without_tags, flac_ok
+from .audio import audio_hash, flac_sound
 from .picks import credit, makedirs_as, under
 from .picks import teardown as release_lock
 from .pipeline import Locked, Stop, lock, make_beets, work_dir
@@ -388,7 +388,7 @@ def check_files(before: list[dict], finals: list[str], manifest: dict) -> list[s
             p = []
             if audio_hash(dst) != manifest.get(src):
                 p.append("audio differs")
-            if dst.endswith(".flac") and not flac_ok(dst) and not decodes_without_tags(dst):
+            if dst.endswith(".flac") and not flac_sound(dst):
                 p.append("flac -t failed")
         problems += [f"{os.path.basename(dst)}: {x}" for x in p]
     return problems

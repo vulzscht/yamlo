@@ -32,6 +32,7 @@ free space than the floor, or would have once the disc images are split
 is deleted except ALAC twins and empty folders.
 """
 
+import concurrent.futures as cf
 import csv
 import json
 import os
@@ -42,6 +43,7 @@ from datetime import UTC, datetime
 
 from . import decode as dec
 from . import library_files as lf
+from . import links
 from .media import Counts, count_check, scramble_check
 from .normalise import apply as norm_apply
 from .normalise.plan import plan as norm_plan
@@ -145,10 +147,30 @@ class Pipeline:
     def preflight(self):
         """(album folders, {folder: (hard-linked files, example)}); audio loose
         at the top of the artist folder beside album folders stops the run."""
-        units, loose, linked = lf.album_units([self.src])
+        units, loose, linked = lf.album_units([self.src], ours=self.ours() if self.opts.plan else frozenset())
         if loose:
             raise Stop(f"audio loose at the top of {self.artist} beside album folders: move it into a folder")
         return units, linked
+
+    def ours(self) -> set[tuple[int, int]]:
+        """The inodes under the downloads folder that have another name, when
+        this artist's folder holds any hard link at all."""
+        down = str(self.s.downloads_dir or "")
+        return links.shared(down) if down and os.path.isdir(down) and links.linked_audio(self.src) else set()
+
+    def to_copy(self, ours, leave: set[str] = frozenset()) -> dict[str, int]:
+        """{path: size} of the links into the downloads folder that something
+        may write to later."""
+        return {p: st.st_size for p, st in links.linked_audio(self.src).items()
+                if links.inode(st) in ours and p not in leave}  # fmt: skip
+
+    def copy_links(self, paths: dict[str, int]) -> None:
+        if not paths:
+            return
+        with cf.ThreadPoolExecutor(self.s.workers) as ex:
+            list(ex.map(links.own_copy, paths))
+        self.say(f"links: {len(paths)} audio files shared with the downloads got their own copy,"
+                 f" {sum(paths.values()) / 1e9:.2f} GB")  # fmt: skip
 
     @property
     def beets(self):
@@ -186,17 +208,27 @@ class Pipeline:
 
     def step_normalise(self):
         out = os.path.join(self.out, "normalise")
-        ops = norm_plan([self.src], out, self.share)
+        if not self.opts.plan:
+            links.drop_leftovers(self.src)
+        ours = self.ours()
+        ops = norm_plan([self.src], out, self.share, ours)
         work = [o for o in ops if o["op"] != "skip"]
         images = [os.path.join(o["dir"], o["src"]) for o in work if o["op"] == "split"]
         need = sum(os.path.getsize(p) for p in images if os.path.exists(p))
+        # an image or a file to convert is only read, then its link moves out
+        copies = self.to_copy(ours, {os.path.join(o["dir"], o["src"]) for o in work if o["op"] != "retag"})
+        need += sum(copies.values())
         if self.opts.plan:
             c = Counter(o["op"] for o in ops)
             self.say(f"normalise: would do {len(work)} ops ({len(images)} images, {need / 1e9:.2f} GB), "
                      + ", ".join(f"{k} {v}" for k, v in sorted(c.items())) + " (normalise/plan.json)")  # fmt: skip
+            if copies:
+                self.say(f"links: {len(copies)} audio files shared with the downloads would get their own copy,"
+                         f" {sum(copies.values()) / 1e9:.2f} GB")  # fmt: skip
             self.space(need)
             return f"{len(images)} images to split" if images else ""
         self.space(need)  # the tracks are written before the image moves out
+        self.copy_links(copies)
         failed, bad = [], []
         if work:
             scratch = os.path.join(str(self.s.scratch_dir), f"yamlo-{os.getpid()}")
@@ -228,6 +260,10 @@ class Pipeline:
         return f"{n} ALAC beside FLAC {verb}" if n else ""
 
     def step_manifest(self):
+        if not self.opts.plan:  # an image that was not split goes in as it is
+            rest = self.to_copy(self.ours())
+            self.space(sum(rest.values()))
+            self.copy_links(rest)
         files = sorted(set(lf.walk([self.src])) | set(lf.normalise_outputs(os.path.join(self.out, "normalise",
                                                                                         "done.tsv"))))  # fmt: skip
         if self.opts.plan:

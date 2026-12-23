@@ -235,6 +235,20 @@ MIGRATIONS = [
         updated TEXT NOT NULL
     );
     """,
+    # the downloads against an artist's releases (bring); also: folders of
+    # the downloads added by hand; aside: {old release set aside: its tracks
+    # that nothing else has}
+    """
+    CREATE TABLE brings (
+        artist TEXT PRIMARY KEY,
+        summary TEXT NOT NULL DEFAULT '{}',
+        result TEXT NOT NULL DEFAULT '',
+        also TEXT NOT NULL DEFAULT '[]',
+        aside TEXT NOT NULL DEFAULT '{}',
+        task_id INTEGER,
+        updated TEXT NOT NULL
+    );
+    """,
 ]
 
 
