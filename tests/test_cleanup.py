@@ -126,16 +126,17 @@ def test_only_byte_identical_files_count_and_the_rest_stays(s):
     put(band / "Linked" / "c.flac", noise())
     os.link(band / "Linked" / "c.flac", down / "c.flac")
     result, summary = check(s)
-    assert [os.path.basename(x["path"]) for x in result["same"]] == ["c.flac", "a.flac", "scan.jpg"]
-    assert (summary["same"], summary["same_audio"], summary["broken"]) == (3, 2, 0)
+    assert [os.path.basename(x["path"]) for x in result["same"]] == ["a.flac", "scan.jpg"]
+    assert (summary["same"], summary["same_audio"], summary["broken"]) == (2, 1, 0)
     before = tree(down)
     state, did, p, _ = plan(s, same=True)
     assert state == "done" and any("only one" in c for c in p["checks"])
     assert run(s, did)[0] == "done"
-    assert tree(band) == ["Old/b.flac", "Old/empty.txt", "Old/r.torrent"]
-    assert not (band / "Linked").exists() and tree(down) == before
+    # a link into the downloads is no spare copy: it takes no space
+    assert tree(band) == ["Linked/c.flac", "Old/b.flac", "Old/empty.txt", "Old/r.torrent"]
+    assert tree(down) == before
     c = db.open_db(s.app_db)
-    assert c.execute("SELECT audio_files FROM artists WHERE name = 'Band'").fetchone()[0] == 1
+    assert c.execute("SELECT audio_files FROM artists WHERE name = 'Band'").fetchone()[0] == 2
     assert c.execute("SELECT kind FROM tasks WHERE state = 'queued'").fetchall()[0]["kind"] == cleanup.KIND
     c.close()
 

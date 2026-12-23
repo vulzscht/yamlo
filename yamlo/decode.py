@@ -44,7 +44,10 @@ def files_under(root: str, leave_out: set[str] = frozenset()) -> list[str]:
 
 
 def _codec_mutagen(path: str) -> str | None:
-    f = mutagen.File(path)
+    return codec_of(mutagen.File(path))
+
+
+def codec_of(f) -> str | None:
     if f is None:
         return None
     cls = type(f).__name__

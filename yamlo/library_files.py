@@ -23,8 +23,9 @@ import shutil
 from collections import Counter
 from datetime import UTC, datetime
 
-from .audio import audio_hash, decodes_without_tags, flac_ok
+from .audio import audio_hash, flac_sound
 from .beetsplug.keepextras import read_torrent
+from .links import inode
 from .text import AUDIO_EXTS, SKIP_DIRS, ext_of, junk_name
 
 # CD1, Disc 2, диск 3, and Roman ones: CD I, CD II
@@ -48,7 +49,8 @@ def walk(roots: list[str], exclude: set[str] = frozenset()):
                     yield os.path.join(dp, n)
 
 
-def album_units(roots: list[str], exclude: set[str] = frozenset(), not_albums: set[str] = frozenset()):
+def album_units(roots: list[str], exclude: set[str] = frozenset(), not_albums: set[str] = frozenset(),
+                ours: set[tuple[int, int]] = frozenset()):  # fmt: skip
     """(units, roots with loose audio left out, {unit: (hard-linked files, an
     example)} left out).
 
@@ -58,7 +60,8 @@ def album_units(roots: list[str], exclude: set[str] = frozenset(), not_albums: s
     folder that is one album); audio at the top beside album folders is
     left out, for a person. `not_albums` names roots that are never one. A
     unit holding a hard-linked audio file is left out: that file belongs to
-    something else (a seeding torrent), and an import moves and tags."""
+    something else (a seeding torrent), and an import moves and tags. `ours`:
+    the inodes a run would copy first (links.py), so a plan counts them in."""
     units, top = set(), set()
     for root in roots:
         for dp, dns, fns in os.walk(root):
@@ -89,7 +92,8 @@ def album_units(roots: list[str], exclude: set[str] = frozenset(), not_albums: s
             for f in fns:
                 if ext_of(f) in AUDIO_EXTS and not junk_name(f):
                     try:
-                        if os.stat(os.path.join(dp, f)).st_nlink > 1:
+                        st = os.stat(os.path.join(dp, f))
+                        if st.st_nlink > 1 and inode(st) not in ours:
                             n, ex = n + 1, ex or os.path.join(dp, f)
                     except OSError:
                         pass
@@ -167,8 +171,9 @@ def check_one(src: str, dst: str, want_kind: str | None, want: str | None) -> li
         problems.append("not in the manifest")
     elif (kind, got) != (want_kind, want):
         problems.append(f"audio differs: {want_kind}:{want} -> {kind}:{got}")
-    # an ID3 tag in front of a FLAC: the decode accepted it the same way
-    if dst.endswith(".flac") and not flac_ok(dst) and not decodes_without_tags(dst):
+    # an ID3 tag in front of a FLAC, or an end a moment early: the decode
+    # accepted it the same way
+    if dst.endswith(".flac") and not flac_sound(dst):
         problems.append("flac -t failed")
     return problems
 

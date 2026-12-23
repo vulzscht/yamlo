@@ -137,7 +137,8 @@ def same_bytes(a: str, b: str, stopping=lambda: False) -> bool:
 
 
 def twins(mine: dict, kept: dict, stopping=lambda: False) -> list[dict]:
-    """The files of `mine` that `kept` has too, each with the copy that stays."""
+    """The files of `mine` that `kept` has too, each with the copy that stays.
+    A file that is the same one under two names is no spare copy."""
     by_size = defaultdict(list)
     for p, st in kept.items():
         by_size[st.st_size].append(p)
@@ -147,8 +148,9 @@ def twins(mine: dict, kept: dict, stopping=lambda: False) -> list[dict]:
             continue
         name = os.path.basename(p)
         for q in sorted(by_size.get(st.st_size, ()), key=lambda q: os.path.basename(q) != name):
-            linked = (st.st_ino, st.st_dev) == (kept[q].st_ino, kept[q].st_dev)
-            if linked or same_bytes(p, q, stopping):
+            if (st.st_ino, st.st_dev) == (kept[q].st_ino, kept[q].st_dev):
+                break  # brought in as a link: it takes no space, and the import needs it
+            if same_bytes(p, q, stopping):
                 out.append({**_mark(p, st), "kept": _mark(q, kept[q]), "audio": _is_audio(p)})
                 break
     return out
