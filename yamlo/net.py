@@ -2,6 +2,12 @@
 per host, and retries with backoff on connection errors and 5xx answers,
 so that a flaky proxy costs time, not a failed step.
 
+A server under load refuses most requests with a 503 (or a 429) and a
+Retry-After: the next try may well pass. A client with `busy_attempts` asks
+such a server that many times. Once it gave up on a host, the host is asked
+the ordinary number of times until it answers again, so that a server that is
+really down does not cost the full wait for every question.
+
 Errors name the HTTP status or the exception type, never the request: a
 request may carry a token.
 
@@ -32,6 +38,11 @@ COVERARTARCHIVE = "https://coverartarchive.org"
 DEFAULT_INTERVALS = {"musicbrainz.org": 1.1, DISCOGS_HOST: 1.05, "coverartarchive.org": 0.5}
 
 
+# between tries of a server that is busy: its Retry-After times the try, up to this
+BUSY_WAIT = 10.0
+RETRY_AFTER_MAX = 60.0
+
+
 class NetError(Exception):
     """No answer after every attempt. The message names only the status or
     the exception type; `status` is the HTTP status when there was one."""
@@ -49,6 +60,8 @@ class Client:
     backoff: float = 5.0
     timeout: float = 60.0
     sleep: object = time.sleep  # replaceable in tests
+    # tries when the server says it is busy (None: as `attempts`)
+    busy_attempts: int | None = None
     # answers kept on disk by URL (None: no cache)
     cache_dir: str | Path | None = None
     # sent as "Authorization: Discogs token=..." to api.discogs.com only
@@ -59,6 +72,7 @@ class Client:
         self.session.headers["User-Agent"] = self.user_agent
         self._last: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._gave_up: set[str] = set()  # busy hosts that never answered
         self.requests = 0
         self.cached = 0
 
@@ -91,6 +105,17 @@ class Client:
         if delay > 0:
             self.sleep(delay)
 
+    def _tries(self, host: str, response, attempt: int) -> tuple[int, float]:
+        """(how many tries this question gets, the wait before the next one),
+        after a try that failed; `response` is None for a connection error."""
+        after = None
+        if response is not None and response.status_code in (429, 503):
+            after = response.headers.get("Retry-After", "")
+        if not self.busy_attempts or not after or not after.isdigit() or host in self._gave_up:
+            return self.attempts, self.backoff * attempt
+        seconds = min(max(float(after), 1.0), RETRY_AFTER_MAX)
+        return max(self.attempts, self.busy_attempts), max(seconds, min(seconds * attempt, BUSY_WAIT))
+
     def _fetch(self, url: str, params: dict | None = None, headers: dict | None = None, method: str = "GET",
                follow: bool = True):  # fmt: skip
         """The response of a 200 (of a HEAD: also a redirect, not followed);
@@ -101,7 +126,10 @@ class Client:
         if host == DISCOGS_HOST and self.discogs_token and not (headers or {}).get("Authorization"):
             headers = {**(headers or {}), "Authorization": f"Discogs token={self.discogs_token}"}
         last, status = "no attempt", None
-        for attempt in range(self.attempts):
+        attempt = 0
+        while True:
+            attempt += 1
+            r = None
             self._wait_turn(host)
             self.requests += 1
             send = self.session.head if method == "HEAD" else self.session.get
@@ -112,15 +140,20 @@ class Client:
                 last = type(e).__name__
             else:
                 if r.status_code == 200 or (method == "HEAD" and r.status_code in (301, 302, 303, 307, 308)):
+                    self._gave_up.discard(host)
                     return r
                 if r.status_code == 404:
+                    self._gave_up.discard(host)
                     return None
                 last, status = f"HTTP {r.status_code}", r.status_code
                 if r.status_code != 429 and r.status_code < 500:
                     raise NetError(f"{host}: {last}", status)
-            if attempt + 1 < self.attempts:
-                self.sleep(self.backoff * (attempt + 1))
-        raise NetError(f"{host}: {last} after {self.attempts} attempts", status)
+            tries, wait = self._tries(host, r, attempt)
+            if attempt >= tries:
+                if tries > self.attempts:
+                    self._gave_up.add(host)
+                raise NetError(f"{host}: {last} after {attempt} attempts", status)
+            self.sleep(wait)
 
     def get_json(self, url: str, params: dict | None = None, headers: dict | None = None) -> dict:
         """The JSON body; {} for a 404 (nothing there), from the cache when
