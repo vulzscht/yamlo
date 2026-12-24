@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -20,7 +21,6 @@
     a { color: inherit; }
     input { font: inherit; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
     input.wide { width: 420px; max-width: 100%; }
-    button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13.5px; }
     td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: normal; }
@@ -34,9 +34,11 @@
   </style>
 </head>
 <body>
+{{ menu("/library") }}
 <main>
   <h1>Library</h1>
   <p class="muted"><a href="/">yamlo</a> · beets' library, read-only: search by album artist, album, track artist or folder. An album can be re-matched to another MusicBrainz release: the diff first, then a task that keeps its extras and checks every file's audio after. <a href="/split-albums">Split albums</a> · <a href="/audit">Audit</a>: where each artist's imported files are</p>
+  <div class="tools"><form id="search"><input class="wide" name="query" value="{{ query }}" placeholder="artist, album or part of a path" autofocus> <button class="main">search</button></form> <span id="msg" class="muted"></span></div>
   {{ how([
   "Search for an album, or leave the search empty to see the re-match candidates.",
   "<b>check every album</b> compares each matched album with its MusicBrainz release, in the background (hours; the list grows as it goes).",
@@ -44,8 +46,6 @@
   "Click an album. Find the right release (its release group on MusicBrainz lists the others; a release only Discogs has works too), paste its id or link, press <b>show the diff</b>.",
   "If the diff looks right (titles and lengths line up), press <b>re-match</b>. It stays grey until the diff is shown, and while the album cannot be re-matched (the diff says why: a file hard-linked to a seeding torrent, a file missing). The task's end shows below the diff.",
   "<b>No release: imported as-is</b> albums take the same steps."]) }}
-  <form id="search"><input class="wide" name="query" value="{{ query }}" placeholder="artist, album or part of a path" autofocus> <button>search</button></form>
-  <div id="msg" class="muted"></div>
   <div class="wrap"><table id="albums"></table></div>
   <div id="album"></div>
   <div id="suspects"></div>
@@ -139,10 +139,10 @@
       const p = j.progress;
       const row = (a, cells) => `<tr class="pick" data-id="${a.id}"><td>${a.id}</td><td>${esc(a.albumartist)}</td><td>${esc(a.album)}</td>${cells}<td class="mono">${esc(a.folder)}</td></tr>`;
       const off = (x, y) => `<span class="${x === y ? "" : "bad"}">${x} / ${y}</span>`;
-      box.innerHTML = `<h2>Re-match candidates</h2><p class="muted">Matched albums checked against their MusicBrainz release: ${p.checked} of ${p.matched}` +
+      box.innerHTML = `<h2>Re-match candidates</h2>` + (p.task ? "" : `<p><button id="check" class="choose">check ${p.checked ? "the new and changed" : "every"} album</button>` +
+          (p.checked ? ` <button id="again">check all again</button>` : "") + "</p>") + `<p class="muted">Matched albums checked against their MusicBrainz release: ${p.checked} of ${p.matched}` +
         (p.errors ? `, <span class="bad">${p.errors} not answered</span> (checked again next run)` : "") + ". " +
-        (p.task ? `task ${p.task.id} is ${p.task.state}… (the list grows as it goes)` : `<button id="check">check ${p.checked ? "the new and changed" : "every"} album</button>` +
-          (p.checked ? ` <button id="again">check all again</button>` : "")) +
+        (p.task ? `task ${p.task.id} is ${p.task.state}… (the list grows as it goes)` : "") +
         ` A suspect's track count, disc count, titles or lengths differ from its release: click one, compare, and re-match it to the right release.</p>` +
         `<h2>Suspect matches (${j.suspects.length})</h2><div class="wrap"><table><tr><th>#</th><th>album artist</th><th>album</th><th class="n">tracks here / release</th><th class="n">discs</th><th class="n">titles off</th><th class="n">lengths off</th><th>folder</th></tr>` +
         j.suspects.map((s) => row(s, `<td class="n">${off(s.count.album, s.count.release)}</td><td class="n">${off(s.discs.album, s.discs.release)}</td><td class="n">${s.titles_differ || ""}</td><td class="n">${s.lengths_differ || ""}</td>`)).join("") + "</table></div>" +

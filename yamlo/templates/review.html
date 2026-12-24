@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -30,10 +31,6 @@
     td.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
     tr.chosen td { background: var(--soft); }
     pre { background: var(--btn); padding: 8px; overflow-x: auto; font-size: 12px; max-height: 360px; white-space: pre; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; white-space: nowrap; }
-    button.main { border-color: var(--accent); color: var(--accent); }
-    button.danger { border-color: var(--bad); color: var(--bad); }
-    button:disabled { opacity: .5; cursor: default; }
     input, textarea, select { font: inherit; font-size: 13px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 0; }
     textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; }
     .bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 14px 0; }
@@ -68,6 +65,7 @@
   </style>
 </head>
 <body>
+{{ menu("/review") }}
 <main>
   {% macro group_pill(g) -%}
     {%- set names = {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"} -%}
@@ -109,7 +107,7 @@
         <span class="pill">not identified yet</span>{% if v.earlier %} the earlier tool suggested <a href="{{ v.earlier.url }}" target="_blank" rel="noopener">{{ v.earlier.value }}</a>{% if v.earlier.why %} ({{ v.earlier.why }}){% endif %}{% endif %}
       {% else %}
         <span class="pill">not identified yet</span>
-        {% if c.status == "waiting" and not c.tasks %}<span class="muted">No releases have been looked up, or MusicBrainz or Discogs did not answer. They are asked again every six hours, or when you press "look for albums without a card" on the <a href="/review">review page</a>.</span>{% endif %}
+        {% if c.status == "waiting" and not c.tasks %}<span class="muted">No releases have been looked up, or MusicBrainz or Discogs did not answer. They are asked again every six hours, or when you press "look for albums without a card".</span>{% endif %}
       {% endif %}
       {% if v.artist %}<div class="muted" style="font-size: 13px">artist: {{ v.artist }}{% if v.artist_why %} ({{ v.artist_why }}){% endif %}</div>{% endif %}
     </div>
@@ -137,7 +135,7 @@
         <td class="note badges">{% for tone, text in x.badges %}<div><span class="pill {{ tone }}">{{ text }}</span></div>{% endfor %}
           {% if x.notes %}<div class="muted" style="font-size: 12px">{{ x.notes|join("; ") }}</div>{% endif %}
           {% if x.barcode %}<div class="path">{{ x.barcode }}</div>{% endif %}</td>
-        <td>{% if x.chosen %}<span class="pill picked">picked</span>{% elif not locked %}<button class="main" data-act="pick" data-kind="{{ x.kind }}" data-value="{{ x.value }}" data-summary="{{ x.summary }}">pick</button>{% endif %}</td>
+        <td>{% if x.chosen %}<span class="pill picked">picked</span>{% elif not locked %}<button class="choose" data-act="pick" data-kind="{{ x.kind }}" data-value="{{ x.value }}" data-summary="{{ x.summary }}">pick</button>{% endif %}</td>
       </tr>
       {% endfor %}
     </table></div>
@@ -162,7 +160,7 @@
     <div class="actions">
       {% if not locked %}
         <input type="text" data-link placeholder="or paste a MusicBrainz, Discogs or Bandcamp link" aria-label="Release link for {{ c.name }}">
-        <button class="main" data-act="link">use link</button>
+        <button class="choose" data-act="link">use link</button>
         {% if not (c.pick and c.pick.kind == "skip") %}<button data-act="skip">none of these</button>{% endif %}
         <button data-act="manual-open">by hand…</button>
       {% endif %}
@@ -180,7 +178,7 @@
       <input name="album" placeholder="album" aria-label="Album" required>
       <input name="date" placeholder="YYYY-MM-DD" aria-label="Date">
       <textarea name="tracks" rows="6" placeholder="one track per line, in file order: title | m:ss" aria-label="Tracks"></textarea>
-      <div class="actions"><button class="main" data-act="manual">save the details</button><span class="muted" style="font-size: 13px">{{ f.files or "?" }} audio files: as many tracks</span></div>
+      <div class="actions"><button class="choose" data-act="manual">save the details</button><span class="muted" style="font-size: 13px">{{ f.files or "?" }} audio files: as many tracks</span></div>
     </form>
     {% endif %}
     <div class="err" data-err></div>
@@ -191,7 +189,13 @@
   {% if artist %}<p class="muted"><a href="/audit/{{ artist|urlencode }}">Where {{ artist }}'s files are now</a>: the audit, per source folder</p>{% endif %}
   <div class="muted"><a href="/">yamlo</a> · <a href="/review">all artists</a> · {{ totals.total }} cards
     {%- for g, n in totals.groups.items() %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endfor %}</div>
+  <div class="tools">
+    {% if artist is not none %}<button class="main" data-act="import" data-artist="{{ artist }}" data-n="{{ to_import }}" {{ 'disabled' if not to_import }}>import the picked ones ({{ to_import }})</button>{% endif %}
+    <button{% if artist is none %} class="main"{% endif %} data-act="cards">look for albums without a card</button>
+    <span id="msg" class="muted"></span>
+  </div>
   {{ how([
+  "An import makes a card for each album it could not place. <b>look for albums without a card</b> makes any that are missing, for every artist, and looks up the releases of cards that have none yet. It also runs by itself every six hours.",
   "Choose an artist (or search). Cards <b>to do</b> need a choice; <b>auto-picked</b> ones are worth a look.",
   "For each card, compare the candidates and <b>pick</b> one. Or paste a MusicBrainz or Discogs release link and <b>use link</b>, or <b>none of these</b>, or <b>by hand…</b> to type the details.",
   "<b>identify again</b> searches once more (after a fix to the folder, say).",
@@ -215,10 +219,8 @@
       {% for k in verdicts %}<a class="chip {{ 'on' if kind == k }}" href="/review{{ qs(k=k) }}">{{ k }}</a>{% endfor %}
     </div>
   </div>
-  <div id="msg" class="muted"></div>
 
 {% if artists is defined %}
-  <p class="muted"><button data-act="cards">look for albums without a card</button> An import makes a card for each album it could not place. This makes any that are missing, for every artist, and looks up the releases of cards that have none yet. It also runs by itself every six hours.</p>
   <h2>Artists ({{ artists|length }})</h2>
   {% if artists %}
   <div class="wrap"><table>
@@ -234,7 +236,6 @@
   {% if artist is not none %}
   <div class="bar">
     <span>{{ here.total }} cards{% for g, n in here.groups.items() %}{% if n %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endif %}{% endfor %}</span>
-    <button class="main" data-act="import" data-artist="{{ artist }}" data-n="{{ to_import }}" {{ 'disabled' if not to_import }}>import the picked ones ({{ to_import }})</button>
   </div>
   {% endif %}
   <h2>{{ shown.total }} cards{% if group or kind or q %} in this filter{% endif %}{% if pages > 1 %} · page {{ page }} of {{ pages }}{% endif %}</h2>

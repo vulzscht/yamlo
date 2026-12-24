@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,16 +19,17 @@
     table { border-collapse: collapse; width: 100%; margin-top: 12px; }
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
     th { font-weight: 600; font-size: 13px; color: var(--muted); }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
     .nowrap { white-space: nowrap; }
   </style>
 </head>
 <body>
+{{ menu("/audit") }}
 <main>
   <h1>Audit</h1>
   <p class="muted"><a href="/">yamlo</a> · where every audio file each artist's import started from is now, read from the files and the import's own logs (not from the review cards)</p>
+  <div class="tools"><button id="all" class="main">Audit all</button> <span id="msg" class="muted">{% for t in open %}audit {{ t.artist or "of every artist" }} {{ t.state }} (task {{ t.task }}){% if not loop.last %} · {% endif %}{% endfor %}</span></div>
   {{ how([
   "Each artist's files end in one place: <b>in the library</b> (beets has them), <b>waiting in review</b> (still in the inbox), <b>left in the source</b>, <b>deleted</b> (by a delete that ran), <b>in quarantine</b>, or <b>MISSING</b> (none of these).",
   "Artists with something to look at come first: MISSING files, then review cards that disagree with their files, then library albums missing discs or tracks, then the import check's findings, then leftovers in the source.",
@@ -35,7 +37,6 @@
   "Open an artist for its release folders, one status each, and every file's way.",
   "<b>Audit all</b> or <b>audit again</b> queues an audit task; it also runs once a day."],
   note="The audit only reads.") }}
-  <p><button id="all">Audit all</button> <span id="msg" class="muted">{% for t in open %}audit {{ t.artist or "of every artist" }} {{ t.state }} (task {{ t.task }}){% if not loop.last %} · {% endif %}{% endfor %}</span></p>
   <table>
     <tr><th>Artist</th><th>Worst</th><th>Files</th><th>Where they are</th><th>Findings</th><th>Audited</th><th></th></tr>
     {% for r in artists %}

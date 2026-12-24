@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -27,29 +28,28 @@
     .img img { max-width: 100%; max-height: 100%; }
     .pick .img { border: 2px solid var(--ok); }
     .name { word-break: break-all; font-size: 13px; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
-    button.go { border-color: var(--ok); color: var(--ok); }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
     @media (max-width: 640px) { .row { grid-template-columns: 28px 1fr 1fr; } .row .about { grid-column: 2 / 4; } .img { width: 100%; height: auto; aspect-ratio: 1; } }
   </style>
 </head>
 <body>
+{{ menu("/covers") }}
 <main>
   <h1>Covers: bulk fix</h1>
   <p class="muted"><a href="/covers">covers</a> · albums with no cover or a non-square one whose folder holds a square image named as the front (front, cover, folder or f, at least {{ min_px }} px), and the image each would take; and albums whose square cover is too big for a music server (over 20 MB), each to be shrunk. Untick any that look wrong, then apply the ticked ones: each is a cover apply like one from the Covers page (the old cover kept in artwork/, the image embedded, the audio hash checked). A row that changed since this page was opened is skipped.</p>
-  {{ how([
-  "Look down the list: each album and the image it would take.",
-  "Untick any that look wrong (<b>untick all</b>, then tick a few, works too).",
-  "<b>apply the ticked</b>. The progress bar follows the applies; any that stopped are listed with the reason."]) }}
-  <div class="bar">
+  <div class="tools bar">
     <b>{{ plan|length }}</b> albums ·
     <button data-all="1">tick all</button><button data-all="0">untick all</button>
-    <button class="go" id="run">apply the ticked (<span id="n">{{ plan|length }}</span>)</button>
+    <button class="main" id="run">apply the ticked (<span id="n">{{ plan|length }}</span>)</button>
     <span id="msg" class="muted"></span>
     <div id="progress" hidden><span id="ptext" class="muted"></span><div class="track"><div class="fill" id="pfill"></div></div>
       <details id="stopped" hidden><summary class="bad">stopped, nothing changed (<span id="nstop">0</span>)</summary><ul id="slist" class="muted"></ul></details></div>
   </div>
+  {{ how([
+  "Look down the list: each album and the image it would take.",
+  "Untick any that look wrong (<b>untick all</b>, then tick a few, works too).",
+  "<b>apply the ticked</b>. The progress bar follows the applies; any that stopped are listed with the reason."]) }}
   {% for p in plan %}
     <div class="row" data-id="{{ p.album_id }}" data-version="{{ p.version }}" data-path="{{ p.pick.path }}">
       <input type="checkbox" checked aria-label="apply to album {{ p.album_id }}">

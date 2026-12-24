@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -20,8 +21,6 @@
     .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
     .card.focus { border: 2px solid var(--ok); }
     .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
-    button.danger { border-color: var(--bad); color: var(--bad); }
     table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
     td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: normal; }
@@ -33,15 +32,16 @@
   </style>
 </head>
 <body>
+{{ menu("/deletes") }}
 <main>
   <h1>Deletes</h1>
   <p class="muted"><a href="/">yamlo</a> · every deletion is planned first, with its exact list; a person reads it and runs it. A file that changed since the plan stops the run with nothing deleted. Agents can plan, never run.</p>
+  <div class="tools"><span id="msg" class="muted"></span></div>
   {{ how([
   "The other pages plan; each plan waits here with its exact list (files, GB).",
   "Read the list. <b>delete this list</b> (or <b>move these folders</b>, for a quarantine) runs it; <b>cancel the plan</b> drops it.",
   "A file that changed since the plan stops the run with nothing deleted: plan it again on its page.",
   "<b>Done and cancelled</b> keeps who ran each and when."]) }}
-  <div id="msg" class="muted"></div>
 
   <h2>Waiting for you ({{ pending|length }})</h2>
   {% for d in pending %}

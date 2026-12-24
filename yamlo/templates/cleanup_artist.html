@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,7 +20,6 @@
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
     th { font-weight: 600; font-size: 13px; color: var(--muted); }
     input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
     .nowrap { white-space: nowrap; }
@@ -30,17 +30,18 @@
     td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
   </style>
 <body>
+{{ menu("/cleanup") }}
 <main>
   <h1>{{ a.name }}</h1>
   <p class="muted"><a href="/">yamlo</a> · <a href="/cleanup">Clean-up</a> · {{ a.status }}{% if a.audio_files is not none %} · {{ a.audio_files }} audio files{% endif %}{% if a.updated %} · checked {{ a.updated }}{% endif %}</p>
+  <div class="tools"><button{% if not a.summary %} class="main"{% endif %} data-check="{{ a.name }}">{{ "check again" if a.summary else "check" }}</button>
+    {% if a.summary and (r.broken or same) %}<button id="plan" class="main">plan the delete</button>{% endif %} <span id="msg" class="muted"></span></div>
   {{ how([
   "Get the releases you still need first: a torrent below opens the page it came from.",
   "Choose what goes. <b>broken files</b> takes only the files that do not decode; <b>whole folder</b> takes the rest of that release too, scans included.",
   "<b>plan the delete</b> makes the list; you read it and run it on <a href='/deletes'>Deletes</a>.",
   "Then run the artist on <a href='/queue'>Queue</a>."],
   note="A .torrent file never goes. Nothing in the downloads folder is touched.") }}
-  <p id="msg" class="muted"></p>
-  <p><button data-check="{{ a.name }}">{{ "check again" if a.summary else "check" }}</button></p>
   {% if not a.summary %}<p class="muted">Not checked yet.</p>{% else %}
   <h2>Broken ({{ a.summary.broken }})</h2>
   {% if r.broken %}
@@ -65,7 +66,6 @@
     {% for f in fs %}<div>{{ f.name }} <span class="muted">{{ "%.1f"|format(f.size / 1e6) }} MB · stays: {{ f.kept }}</span></div>{% endfor %}</details>
   {% endfor %}
   {% else %}<p class="muted">No file of this folder is in the downloads.</p>{% endif %}
-  {% if r.broken or same %}<p><button id="plan">plan the delete</button></p>{% endif %}
   <h2>Torrents ({{ r.torrents|length }})</h2>
   {% if r.torrents %}
   <div class="wrap"><table>

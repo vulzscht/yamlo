@@ -1,0 +1,27 @@
+{#- What every page shares: the menu, and how a button looks. Called right after
+    <body>, so its styles come after the page's own. A page's main actions stand
+    in <div class="tools"> under its title, which stays in view; the one most
+    people come for is `class="main"`; `choose` marks the one to press in a row. -#}
+{% macro menu(here="") %}
+<style>
+  :root { --act: #0b57d0; --on-act: #fff; --edge: #8a8a86; }
+  @media (prefers-color-scheme: dark) { :root { --act: #8ab4f8; --on-act: #10141c; --edge: #7a7a76; } }
+  button, a.button { font: inherit; font-size: 14px; font-weight: 500; line-height: 1.4; padding: 4px 12px; border: 1px solid var(--edge); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover:enabled, a.button:hover { border-color: var(--act); }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.main { background: var(--act); border-color: var(--act); color: var(--on-act); font-weight: 600; }
+  button.choose { border-color: var(--act); color: var(--act); }
+  button.danger { border-color: var(--bad); color: var(--bad); }
+  .menu { display: flex; flex-wrap: wrap; gap: 2px 4px; max-width: 1160px; margin: -12px auto 16px; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .menu a { color: inherit; text-decoration: none; padding: 3px 8px; margin: 0; border-radius: 6px; }
+  .menu a:hover { text-decoration: underline; }
+  .menu a[aria-current] { background: var(--act); color: var(--on-act); font-weight: 600; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; background: var(--bg); padding: 10px 0; margin: 6px 0; border-bottom: 1px solid var(--line); }
+  .tools:not(:has(button)) { border-bottom: 0; padding: 4px 0; }
+  @media (min-width: 641px) { .tools { position: sticky; top: 0; z-index: 5; } html { scroll-padding-top: 64px; } }
+</style>
+<nav class="menu" aria-label="Pages">
+  {% for path, name in [("/", "yamlo"), ("/queue", "Queue"), ("/downloads", "Downloads"), ("/cleanup", "Clean-up"), ("/review", "Review"), ("/library", "Library"), ("/split-albums", "Split albums"), ("/doubles", "Doubles"), ("/covers", "Covers"), ("/deletes", "Deletes"), ("/audit", "Audit"), ("/navidrome", "Navidrome"), ("/play", "Just play")] %}<a href="{{ path }}"{% if path == here %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
+</nav>
+{% endmacro %}

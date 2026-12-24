@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,7 +20,6 @@
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
     th { font-weight: 600; font-size: 13px; color: var(--muted); }
     input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
     .nowrap { white-space: nowrap; }
@@ -33,9 +33,13 @@
     td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
   </style>
 <body>
+{{ menu("/downloads") }}
 <main>
   <h1>{{ a.artist }}</h1>
   <p class="muted"><a href="/">yamlo</a> · <a href="/downloads">Downloads</a>{% if a.status %} · {{ a.status }}{% endif %}{% if a.updated %} · compared {{ a.updated }}{% endif %}</p>
+  <div class="tools"><button id="compare"{% if not a.summary %} class="main"{% endif %}>{{ "compare again" if a.summary else "compare" }}</button>
+    {% if rest %}<select id="also" aria-label="Another folder of the downloads"><option value="">with another folder of the downloads…</option>{% for f in rest %}<option>{{ f }}</option>{% endfor %}</select>{% endif %}
+    {% if a.aside and a.status in ("imported", "parked", "freed") %}<button id="plan">plan the delete of what was set aside</button>{% endif %} <span id="msg" class="muted"></span></div>
   {{ how([
   "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked is one copy of each album the library lacks. Or tick only what neither the old folder nor the library has.",
   "Copies of one album stand together. Lossless goes before lossy, a CD before a vinyl rip, whole tracks before shorter ones; then the copy with the most dynamic range, then the one with more tracks.",
@@ -43,16 +47,13 @@
   "Run the artist on <a href='/queue'>Queue</a> and look at the result.",
   "Then <b>plan the delete</b> of what was set aside; you read the list and run it on <a href='/deletes'>Deletes</a>. Until then <b>put back</b> undoes it."],
   note="The import splits a disc image straight from its link. Separate tracks get their own copy just before they are tagged, so the seeded files never change. A match is the same audio, or the same title and a length within 4 seconds: it does not say that it is the same master. The copies in the downloads are also held against each other by their sound, on up to five tracks: <b>range</b> is how far the peaks stand above the loudest parts, in dB; a more compressed master has less. It is measured where the copies are not all one master. Vinyl rips measure higher than they are.") }}
-  <p id="msg" class="muted"></p>
-  <p><button id="compare">{{ "compare again" if a.summary else "compare" }}</button>
-    {% if rest %}<select id="also" aria-label="Another folder of the downloads"><option value="">with another folder of the downloads…</option>{% for f in rest %}<option>{{ f }}</option>{% endfor %}</select>{% endif %}</p>
   {% if a.ran_before %}<p class="warn">{{ a.artist }} was imported before. New releases go into a folder of their own, "{{ a.target }}", which gets its own line on the Queue.</p>{% endif %}
   {% if a.aside %}
   <h2>Set aside ({{ a.aside|length }})</h2>
   <div class="wrap"><table>
     {% for x in a.aside %}<tr><td>{{ x.folder }}</td><td class="n">{{ x.audio }} audio</td><td class="n">{{ "%.2f"|format(x.bytes / 1e9) }} GB</td><td class="nowrap">{% if not a.ran_before %}<button data-back="{{ x.folder }}">put back</button>{% endif %}</td></tr>{% endfor %}
   </table></div>
-  {% if a.status in ("imported", "parked", "freed") %}<p><button id="plan">plan the delete</button></p>{% else %}<p class="muted">The delete can be planned once {{ a.artist }} is imported.</p>{% endif %}
+  {% if a.status in ("imported", "parked", "freed") %}{% else %}<p class="muted">The delete can be planned once {{ a.artist }} is imported.</p>{% endif %}
   {% endif %}
   {% if not a.summary %}<p class="muted">Not compared yet.</p>{% else %}
   <h2>In the downloads ({{ r.new|length }})</h2>
@@ -89,7 +90,7 @@
   </table></div>
   <p><button id="covered">tick the old ones that lose nothing</button></p>
   {% else %}<p class="muted">None.</p>{% endif %}
-  <div id="bar"><button id="go">bring in and set aside</button> <span id="sum" class="muted"></span></div>
+  <div id="bar"><button id="go" class="main">bring in and set aside</button> <span id="sum" class="muted"></span></div>
   {% endif %}
 </main>
 <script>
