@@ -463,9 +463,14 @@ def register(app: FastAPI, settings, status, who) -> None:
                 ctx["shown"] = counts(c, w, p)
                 if artist is not None:
                     ctx["here"] = counts(c, *where(artist=artist))
-                    ctx["to_import"] = len(_picked(c, artist))
+                    ctx["imports"] = {artist: len(_picked(c, artist))}
+                else:  # a search: each artist it found, with all of that artist's picked cards
+                    found = c.execute(f"SELECT DISTINCT a.artist_folder{FROM}{w}", p).fetchall()
+                    n = Counter(r["artist_folder"] for r in _picked(c, None))
+                    ctx["imports"] = {r[0]: n[r[0]] for r in found if r[0]}
             else:
                 ctx["artists"] = artists(c, group=group, kind=kind)
+                ctx["imports"] = Counter(r["artist_folder"] for r in _picked(c, None))
             return TEMPLATES.TemplateResponse(request, "review.html", ctx)
         finally:
             c.close()

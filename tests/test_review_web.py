@@ -5,6 +5,7 @@ requests from another site refused."""
 
 import json
 import os
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -112,6 +113,15 @@ def test_the_page_lists_artists_then_one_artists_cards(tmp_path):
     assert "no-artist" in b and "no artist of that name" in b and "undo the import" in b and "3 verified" in b
     # filters: a verdict kind, a group, a search across artists
     assert "Mystery" not in client.get("/review", params={"artist": "Band B", "kind": "auto"}).text
+    # the list of artists: an import beside each with picked cards, and no word of buttons it lacks
+    assert re.findall(r'data-act="import" data-artist="([^"]+)" data-n="(\d+)"', page.text) == [("Band A", "1")]
+    assert "import 1 picked</button>" in page.text and "import the picked ones" not in page.text
+    # a search has the import too: on top for one artist, by each name for several
+    one = client.get("/review", params={"q": "second"}).text
+    assert re.search(r'class="main" data-act="import" data-artist="Band A" data-n="1"', one)
+    assert one.count('data-act="import"') == 1 and "import the picked ones of Band A (1)" in one
+    both = client.get("/review", params={"q": "band"}).text
+    assert re.findall(r'class="(\w+)" data-act="import" data-artist="([^"]+)"', both) == [("choose", "Band A")]
     found = client.get("/review", params={"q": "myst"}).text
     assert "Mystery" in found and "First Album" not in found
     only = client.get("/review", params={"group": "done"}).text
