@@ -156,7 +156,7 @@ def test_the_page_starts_it_for_every_artist(lab):
     assert "One" in client.get("/review?artist=Band%20A", headers=ME).text
     assert w.conn.execute("SELECT kind FROM tasks WHERE state = 'queued'").fetchall()[0]["kind"] == "identify"
     # a card without releases says why, once no lookup is under way
-    said = "did not answer"
+    said = "MusicBrainz or Discogs did not answer"
     assert said not in client.get("/review?artist=Band%20A", headers=ME).text
     w.conn.execute("UPDATE tasks SET state = 'done'")
     assert said in client.get("/review?artist=Band%20A", headers=ME).text
