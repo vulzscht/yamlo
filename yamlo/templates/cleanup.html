@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,7 +20,6 @@
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
     th { font-weight: 600; font-size: 13px; color: var(--muted); }
     input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
     .nowrap { white-space: nowrap; }
@@ -30,17 +30,17 @@
     td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
   </style>
 <body>
+{{ menu("/cleanup") }}
 <main>
   <h1>Clean-up</h1>
   <p class="muted"><a href="/">yamlo</a> · what can go from an artist's folder before it runs</p>
+  <div class="tools">{% if configured and artists %}<button class="main" data-check="">check all {{ artists|length }}</button>{% endif %} <span id="msg" class="muted"></span></div>
   {{ how([
   "<b>check</b> reads the artist's folder: which files the downloads folder has too, byte for byte, and why its broken files are broken. It changes nothing.",
   "A broken file that is <b>as in its torrent</b> was published that way: the same torrent brings it again, so get another release. One that <b>differs</b> went bad here: the same torrent fixes it.",
   "Open the artist, choose what goes, and run the list on <a href='/deletes'>Deletes</a>.",
   "Then run the artist on <a href='/queue'>Queue</a>, or play the download from <a href='/play'>Just play</a>."]) }}
-  <p id="msg" class="muted"></p>
   {% if not configured %}<p class="bad">No music root or no work dir.</p>{% elif not artists %}<p class="muted">No artist waits.</p>{% else %}
-  <p><button data-check="">check all {{ artists|length }}</button></p>
   <div class="wrap"><table>
     <tr><th>Artist</th><th>Status</th><th class="n">Audio</th><th class="n">GB</th><th class="n">Broken</th><th>Why</th><th class="n">Also in downloads</th><th></th></tr>
     {% for a in artists %}{% set s = a.summary %}

@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -23,17 +24,17 @@
     table { border-collapse: collapse; width: 100%; margin: 6px 0 8px; font-size: 13px; }
     td, th { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; word-break: break-all; }
     th { color: var(--muted); font-weight: 600; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     a { color: inherit; }
     @media (max-width: 760px) { details.folder > summary { grid-template-columns: 1fr; gap: 2px; } }
   </style>
 </head>
 <body>
+{{ menu("/audit") }}
 <main>
   <h1>Audit: {{ a.artist }}</h1>
   <p class="muted"><a href="/audit">audit</a> · <a href="/review?a={{ a.artist|urlencode }}">review cards</a>
-  {% if a.updated %} · audited {{ a.updated[:16].replace("T", " ") }}{% endif %}
-  · <button id="again">audit again</button> <span id="msg"></span></p>
+  {% if a.updated %} · audited {{ a.updated[:16].replace("T", " ") }}{% endif %}</p>
+  <div class="tools"><button id="again" class="main">audit again</button> <span id="msg"></span></div>
   {{ how([
   "Every audio file the import started from (its manifest), followed through the moves into the inbox and the library, the deletes that ran and the quarantine, to where it is now.",
   "<b>Findings</b> first: what needs a look. Then each release folder of the artist's source folder with one status; open it for its files.",

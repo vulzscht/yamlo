@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -22,8 +23,6 @@
     th { color: var(--muted); font-weight: normal; }
     td.n { text-align: right; }
     pre { background: var(--btn); padding: 8px; overflow-x: auto; font-size: 12px; max-height: 320px; white-space: pre-wrap; word-break: break-all; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
-    button:disabled { opacity: .5; cursor: default; }
     .bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin: 16px 0; }
     .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
     .card .actions { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
@@ -33,9 +32,12 @@
   </style>
 </head>
 <body>
+{{ menu("/queue") }}
 <main>
   <h1>Queue</h1>
   <div class="muted"><a href="/">yamlo</a> · {{ q.total }} artists{% for k, v in q.counts.items() %} · {{ k }} {{ v }}{% endfor %}</div>
+  <div class="tools"><button class="main" data-act="scan">scan the root for new folders</button>
+    <button data-act="loop" data-on="{{ 'false' if q.loop == 'on' else 'true' }}">{{ 'turn the loop off' if q.loop == 'on' else 'turn the loop on' }}</button> <span id="msg" class="muted"></span></div>
   {{ how([
   "<b>scan the root for new folders</b> adds the artists that came in.",
   "With the loop <b>on</b>, the worker runs the queued artists one at a time. <b>plan</b> shows what a run would do, without doing it; <b>run</b> runs one artist now.",
@@ -49,11 +51,9 @@
     {% else %}
       <span class="muted">no music root mounted</span>
     {% endif %}
-    <span>Loop: <b>{{ q.loop }}</b> <button data-act="loop" data-on="{{ 'false' if q.loop == 'on' else 'true' }}">{{ 'turn off' if q.loop == 'on' else 'turn on' }}</button></span>
-    <button data-act="scan">scan the root for new folders</button>
+    <span>Loop: <b>{{ q.loop }}</b></span>
     {% if s.workers %}{% set w = s.workers[0] %}<span class="{{ 'bad' if w.age_seconds is none or w.age_seconds > 120 else 'muted' }}">worker seen {{ w.age_seconds }} s ago</span>{% else %}<span class="bad">no worker</span>{% endif %}
   </div>
-  <div id="msg" class="muted"></div>
 
   <h2>Running</h2>
   {% for t in q.running %}

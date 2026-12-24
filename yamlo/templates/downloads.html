@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -19,7 +20,6 @@
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; }
     th { font-weight: 600; font-size: 13px; color: var(--muted); }
     input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     #msg { min-height: 1.5em; }
     a { color: inherit; }
     .nowrap { white-space: nowrap; }
@@ -32,15 +32,16 @@
     td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
   </style>
 <body>
+{{ menu("/downloads") }}
 <main>
   <h1>Downloads</h1>
   <p class="muted"><a href="/">yamlo</a> · what the downloads folder has that an artist lacks</p>
+  <div class="tools"><span id="msg" class="muted">Press compare next to a folder below.</span></div>
   {{ how([
   "Next to a folder, check or type the artist, and press <b>compare</b>. It holds each release against the artist's old folder and the library, track by track, and changes nothing.",
   "On the artist's page, choose what to <b>bring in</b> and which old releases to <b>drop</b>.",
   "Then run the artist on <a href='/queue'>Queue</a>."],
   note="Releases come in as hard links: they take no space, and the torrents go on seeding.") }}
-  <p id="msg" class="muted"></p>
   {% if not configured %}<p class="bad">No music root, work dir or downloads folder.</p>{% else %}
   {% if compared %}
   <h2>Compared</h2>

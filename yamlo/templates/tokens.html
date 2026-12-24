@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,7 +19,7 @@
     table { border-collapse: collapse; width: 100%; }
     td, th { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: normal; }
-    button, input, select { font: inherit; font-size: 14px; padding: 3px 8px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; }
+    input, select { font: inherit; font-size: 14px; padding: 3px 8px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; }
     .wrap { overflow-x: auto; }
     form { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
     #new { word-break: break-all; padding: 10px; border: 1px solid var(--line); border-radius: 8px; display: none; }
@@ -26,6 +27,7 @@
   </style>
 </head>
 <body>
+{{ menu("") }}
 <main>
   <h1>Agent tokens</h1>
   <p class="muted"><a href="/">yamlo</a> · for programs that use the API (<a href="/api/v1/docs">API</a>). A token is shown once, when made; only its hash is kept. <b>read</b> only reads; <b>write</b> also picks, identifies, imports, undoes. No token can delete or manage tokens.</p>
@@ -36,7 +38,7 @@
   <form id="make">
     <input name="name" placeholder="name, e.g. claude-agent" required maxlength="60" pattern="[A-Za-z0-9._-]+">
     <select name="scope"><option value="read">read</option><option value="write">write</option></select>
-    <button type="submit">make a token</button>
+    <button type="submit" class="main">make a token</button>
   </form>
   <div id="new"></div>
   <div id="msg" class="bad"></div>

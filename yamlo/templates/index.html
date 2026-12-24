@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -23,6 +24,7 @@
   </style>
 </head>
 <body>
+{{ menu("/") }}
 <main>
   <h1>yamlo</h1>
   <div class="muted">yet another music library organizer · {{ s.version }}</div>

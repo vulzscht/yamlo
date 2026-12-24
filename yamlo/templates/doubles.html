@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -23,7 +24,6 @@
     .spectra figcaption { font-size: 13px; color: var(--muted); }
     .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
     .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
     td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: normal; }
@@ -36,17 +36,17 @@
   </style>
 </head>
 <body>
+{{ menu("/doubles") }}
 <main>
   <h1>Doubles</h1>
   <p class="muted"><a href="/">yamlo</a> · one MusicBrainz release on two or more albums, and picks refused as already in the library. "came from" is the folder each copy was moved from (the move logs); "compare" checks each copy's rip log, decode, spectrum (a low-pass: a lossy source) and dynamics, and its audio against the suggested copy's. Keep one copy or all; the copies that go move to the quarantine only when a person runs that on <a href="/deletes">Deletes</a>.</p>
+  <div class="tools"><button id="plan" class="main">plan the doubles again</button> <button id="compare-open">compare the open ones</button> <span id="msg" class="muted"></span></div>
   {{ how([
   "<b>plan the doubles again</b> finds the releases on two or more albums (and picks refused as already here).",
   "<b>compare the copies</b> checks each copy's rip log, decode, spectrum and dynamics, and its audio against the others.",
   "Press <b>keep this</b> on the copy to keep, or <b>keep all</b> when they differ (other editions, other masters).",
   "<b>plan the quarantine</b> plans moving the other copies out. Run it on <a href='/deletes'>Deletes</a>; the quarantine is freed from there later."]) }}
-  <p class="tabs">{% for s, n in counts.items() %}<a href="/doubles?state={{ s }}" class="{{ 'on' if s == state else '' }}">{{ s }} {{ n }}</a>{% endfor %}
-    · <button id="plan">plan the doubles again</button> <button id="compare-open">compare the open ones</button></p>
-  <div id="msg" class="muted"></div>
+  <p class="tabs">{% for s, n in counts.items() %}<a href="/doubles?state={{ s }}" class="{{ 'on' if s == state else '' }}">{{ s }} {{ n }}</a>{% endfor %}</p>
 
   {% for d in rows %}
     <div class="card" data-id="{{ d.id }}" data-version="{{ d.version }}">

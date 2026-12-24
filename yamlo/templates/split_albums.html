@@ -1,4 +1,5 @@
 {% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,7 +19,6 @@
     .bad { color: var(--bad); }
     a { color: inherit; }
     input { font: inherit; font-size: 13px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); width: 220px; }
-    button { font: inherit; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); border-radius: 6px; cursor: pointer; }
     table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13.5px; }
     td, th { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-weight: normal; }
@@ -34,16 +34,17 @@
   </style>
 </head>
 <body>
+{{ menu("/split-albums") }}
 <main>
   <h1>Split albums</h1>
   <p class="muted"><a href="/">yamlo</a> · <a href="/library">Library</a> · folders a music server shows as several albums: albums without one album artist, folders holding several beets albums, and source folders whose tracks went to two albums. Setting an album artist writes beets' database, then every file through the guarded write.</p>
+  <div class="tools"><span id="msg" class="muted"></span></div>
   {{ how([
   "<b>Album artist missing or mixed</b>: check the suggested album artist, change it if needed, press <b>set</b>.",
   "<b>Folders with several albums</b>: if the track lists differ (another edition, a promo, bonus tracks), press <b>separate editions</b>. If they are the same tracks twice, press <b>same album → Doubles</b>.",
   "The preview shows which album moves and the new folder's name. Change the name if you like, then confirm. Nothing is deleted.",
   "After <b>same album → Doubles</b>, decide on <a href='/doubles'>Doubles</a> which copy stays.",
   "<b>Source folders whose tracks went to two albums</b> is for a look: where one source folder's tracks ended up."]) }}
-  <div id="msg" class="muted"></div>
 
   <h2>Album artist missing or mixed ({{ r.albumartist|length }})</h2>
   <div class="wrap"><table>
