@@ -91,6 +91,9 @@ def card_of(conn, row) -> dict:
             (row["id"],),
         )
     ]
+    # what the scans named when the artist was imported (cards.py)
+    known = {c["mbid"] for c in card["candidates"]}
+    card["candidates"] += [{"mbid": i, "scan_match": True} for i in card.pop("found", None) or [] if i not in known]
     return card
 
 

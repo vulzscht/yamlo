@@ -369,12 +369,12 @@ def test_the_deferred_write_waits_while_a_downloads_link_exists(tmp_path):
 
 
 def test_the_intake_schedule_is_seeded_off_without_its_settings(tmp_path):
-    w = Worker(settings_for(tmp_path), name="w")
+    w = Worker(settings_for(tmp_path, inbox_dir=None), name="w")
     ensure_schedules(w.conn, w.settings)
     row = w.conn.execute("SELECT * FROM schedules WHERE name = 'intake'").fetchone()
     assert (row["task_kind"], row["every_minutes"], row["enabled"]) == ("intake", 360, 0)
     assert w.due() == []
-    on = settings_for(tmp_path, intake_dir=tmp_path / "media", downloads_dir=tmp_path / "downloads")
+    on = settings_for(tmp_path, inbox_dir=None, intake_dir=tmp_path / "media", downloads_dir=tmp_path / "downloads")
     w.conn.execute("UPDATE schedules SET every_minutes = 60 WHERE name = 'intake'")
     ensure_schedules(w.conn, on)
     row = w.conn.execute("SELECT * FROM schedules WHERE name = 'intake'").fetchone()
@@ -384,7 +384,7 @@ def test_the_intake_schedule_is_seeded_off_without_its_settings(tmp_path):
     assert len(queued) == 1 and tasks.get(w.conn, queued[0])["kind"] == "intake"
     assert tasks.get(w.conn, queued[0])["who"] == "schedule:intake"
     assert w.due() == []  # one at a time
-    ensure_schedules(w.conn, settings_for(tmp_path))  # the settings gone: off again
+    ensure_schedules(w.conn, settings_for(tmp_path, inbox_dir=None))  # the settings gone: off again
     assert w.conn.execute("SELECT enabled FROM schedules WHERE name = 'intake'").fetchone()[0] == 0
 
 

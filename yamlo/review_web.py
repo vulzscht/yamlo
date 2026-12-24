@@ -31,6 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+from . import cards as parked_cards
 from . import db, picks, review, tasks
 from .identify import task as identify_task
 from .identify.artist_first import disc_set
@@ -634,6 +635,24 @@ def register(app: FastAPI, settings, status, who) -> None:
                 return {"dry_run": True, "kind": "identify", "albums": [r["id"] for r in identify_task.select(c, args)]}
             return idempotent(c, idempotency_key, f"POST /albums/{aid}/identify",
                               lambda: (tasks.enqueue(c, "identify", args, who=who(request)), who(request)))  # fmt: skip
+        finally:
+            c.close()
+
+    @app.post("/api/v1/cards")
+    def api_cards(request: Request, dry_run: bool = False, idempotency_key: str | None = Header(None)) -> dict:
+        """A cards task: a card for every parked album without one, and their
+        identification after it. dry_run: the folders it would add."""
+        c = conn()
+        try:
+            if dry_run:
+                return {"dry_run": True, "folders": [p["folder"] for p in parked_cards.missing(c, settings)]}
+
+            def create():
+                kind = parked_cards.KIND
+                t = c.execute("SELECT id FROM tasks WHERE kind = ? AND state = 'queued'", (kind,)).fetchone()
+                return (t["id"] if t else tasks.enqueue(c, kind, who=who(request))), who(request)
+
+            return idempotent(c, idempotency_key, "POST /cards", create)
         finally:
             c.close()
 

@@ -17,14 +17,16 @@ pipeline's options: accept_decode, as_is, sets, plugins, identify, plan.
   and leaves the artist's status alone.
 
 The artist's status after a run: `imported` when every album went into the
-library, `parked` when some wait in the inbox for a person.
+library, `parked` when some wait in the inbox for a person. Those get their
+review cards here, and an `identify` task looks for their releases
+(cards.py).
 """
 
 import json
 import logging
 import os
 
-from . import db, tasks
+from . import cards, db, tasks
 from .pipeline import STEPS, Locked, Options, Pipeline, Stop, lock, lock_holder
 
 log = logging.getLogger("yamlo.artist")
@@ -115,13 +117,16 @@ def _step(name: str):
 
 def finish(run: tasks.Run) -> dict:
     p = run.ctx["p"]
+    made = {} if p.opts.plan else cards.make(run.conn, run.settings, p.artist, run.task["who"], p.opts.identify)
+    if made.get("cards"):
+        p.say(f"cards: {made['cards']} albums wait on the review page")
     status = p.finish()
     st = p.read_status()
     if p.opts.plan:
         return {"status": status, "stops": st.get("stops", [])}
     parked = p.parked()
     set_artist(run.conn, p.artist, "parked" if parked else "imported", st.get("note", ""))
-    return {"status": status, "parked": parked, "note": st.get("note", "")}
+    return {"status": status, "parked": parked, "note": st.get("note", ""), **made}
 
 
 def teardown(run: tasks.Run, outcome: str, step: str, note: str) -> None:

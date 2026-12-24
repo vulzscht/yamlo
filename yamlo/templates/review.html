@@ -217,6 +217,7 @@
   <div id="msg" class="muted"></div>
 
 {% if artists is defined %}
+  <p class="muted"><button data-act="cards">look for albums without a card</button> An import makes a card for each album it could not place. This makes any that are missing, for every artist, and looks up the releases of cards that have none yet. It also runs by itself every six hours.</p>
   <h2>Artists ({{ artists|length }})</h2>
   {% if artists %}
   <div class="wrap"><table>
@@ -337,6 +338,11 @@
         if (!confirm(`Import the ${d.n} picked cards of ${d.artist}? This moves files on the share.`)) { b.disabled = false; return; }
         const t = await call("POST", "/api/v1/picks/import", { artist: d.artist }, { "idempotency-key": key() });
         msg.textContent = `import: task ${t.task} queued`;
+      } else if (d.act === "cards") {
+        const t = await call("POST", "/api/v1/cards", {}, { "idempotency-key": key() });
+        msg.textContent = `task ${t.task} is looking; the new cards show here once it is done (reload the page)`;
+        b.disabled = false;
+        return;
       }
       location.reload();
     } catch (e) {
