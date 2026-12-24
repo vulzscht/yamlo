@@ -74,6 +74,7 @@
   {% macro qs(a=artist, g=group, k=kind, p=None) -%}
     ?{% if a is not none %}artist={{ a|urlencode }}&amp;{% endif %}{% if g %}group={{ g }}&amp;{% endif %}{% if k %}kind={{ k }}&amp;{% endif %}{% if q %}q={{ q|urlencode }}&amp;{% endif %}{% if p %}page={{ p }}{% endif %}
   {%- endmacro %}
+{% macro import_button(a, n, look) %}<button class="{{ look }}" data-act="import" data-artist="{{ a }}" data-n="{{ n }}" {{ 'disabled' if not n }}>import the picked ones{% if artist is none %} of {{ a }}{% endif %} ({{ n }})</button>{% endmacro %}
 {% macro render_card(c) %}
   {% set v = c.view %}
   {% set f = c.facts %}
@@ -190,17 +191,23 @@
   <div class="muted"><a href="/">yamlo</a> · <a href="/review">all artists</a> · {{ totals.total }} cards
     {%- for g, n in totals.groups.items() %} · {{ {"todo": "to do", "picked": "picked", "auto": "auto-picked", "done": "done"}[g] }} {{ n }}{% endfor %}</div>
   <div class="tools">
-    {% if artist is not none %}<button class="main" data-act="import" data-artist="{{ artist }}" data-n="{{ to_import }}" {{ 'disabled' if not to_import }}>import the picked ones ({{ to_import }})</button>{% endif %}
-    <button{% if artist is none %} class="main"{% endif %} data-act="cards">look for albums without a card</button>
+    {% if artists is not defined and imports|length == 1 %}{% for a, n in imports.items() %}{{ import_button(a, n, "main") }}{% endfor %}{% endif %}
+    <button{% if artists is defined %} class="main"{% endif %} data-act="cards">look for albums without a card</button>
     <span id="msg" class="muted"></span>
   </div>
-  {{ how([
-  "An import makes a card for each album it could not place. <b>look for albums without a card</b> makes any that are missing, for every artist, and looks up the releases of cards that have none yet. It also runs by itself every six hours.",
-  "Choose an artist (or search). Cards <b>to do</b> need a choice; <b>auto-picked</b> ones are worth a look.",
+  {% set find = "An import makes a card for each album it could not place. <b>look for albums without a card</b> makes any that are missing, for every artist, and looks up the releases of cards that have none yet. It also runs by itself every six hours." %}
+  {% if artists is defined %}{{ how([
+  find,
+  "Open an artist (or search) to see its cards and choose a release for each. Cards <b>to do</b> need a choice; <b>auto-picked</b> ones are worth a look.",
+  "<b>import</b>, beside an artist, imports all of that artist's picked cards, as one task. The same button is on top of the artist's own page."]) }}
+  {% else %}{{ how([
+  "Cards <b>to do</b> need a choice; <b>auto-picked</b> ones are worth a look.",
   "For each card, compare the candidates and <b>pick</b> one. Or paste a MusicBrainz or Discogs release link and <b>use link</b>, or <b>none of these</b>, or <b>by hand…</b> to type the details.",
   "<b>identify again</b> searches once more (after a fix to the folder, say).",
   "<b>import the picked ones</b> imports every picked card of the artist, as one task.",
-  "An imported card can be taken back (<b>undo the import</b>) or done again (<b>import again</b>)."]) }}
+  "An imported card can be taken back (<b>undo the import</b>) or done again (<b>import again</b>).",
+  find]) }}
+  {% endif %}
 
   <form class="bar" method="get" action="/review">
     {% if artist is not none %}<input type="hidden" name="artist" value="{{ artist }}">{% endif %}
@@ -224,11 +231,12 @@
   <h2>Artists ({{ artists|length }})</h2>
   {% if artists %}
   <div class="wrap"><table>
-    <tr><th>artist folder</th><th class="n">to do</th><th class="n">picked</th><th class="n">auto</th><th class="n">done</th><th class="n">cards</th></tr>
+    <tr><th>artist folder</th><th class="n">to do</th><th class="n">picked</th><th class="n">auto</th><th class="n">done</th><th class="n">cards</th><th></th></tr>
     {% for a in artists %}
       <tr><td><a href="/review{{ qs(a=a.artist) }}">{{ a.artist or "(none)" }}</a></td>
         <td class="n {{ 'warn' if a.todo }}">{{ a.todo or '' }}</td><td class="n">{{ a.picked or '' }}</td>
-        <td class="n">{{ a.auto or '' }}</td><td class="n muted">{{ a.done or '' }}</td><td class="n muted">{{ a.total }}</td></tr>
+        <td class="n">{{ a.auto or '' }}</td><td class="n muted">{{ a.done or '' }}</td><td class="n muted">{{ a.total }}</td>
+        <td class="n">{% if imports.get(a.artist) %}<button class="choose" data-act="import" data-artist="{{ a.artist }}" data-n="{{ imports[a.artist] }}">import {{ imports[a.artist] }} picked</button>{% endif %}</td></tr>
     {% endfor %}
   </table></div>
   {% else %}<p class="muted">No cards{% if group or kind %} in this filter{% endif %}.</p>{% endif %}
@@ -241,7 +249,7 @@
   <h2>{{ shown.total }} cards{% if group or kind or q %} in this filter{% endif %}{% if pages > 1 %} · page {{ page }} of {{ pages }}{% endif %}</h2>
   {% set last = namespace(artist=None) %}
   {% for u in units %}
-    {% if artist is none and u[0].artist_folder != last.artist %}{% set last.artist = u[0].artist_folder %}<h2><a href="/review{{ qs(a=u[0].artist_folder) }}">{{ u[0].artist_folder or "(none)" }}</a>{% if u[0].artist_folder %} <a class="muted" style="font-size: 13px; font-weight: normal" href="/audit/{{ u[0].artist_folder|urlencode }}">where its files are</a>{% endif %}</h2>{% endif %}
+    {% if artist is none and u[0].artist_folder != last.artist %}{% set last.artist = u[0].artist_folder %}<h2><a href="/review{{ qs(a=u[0].artist_folder) }}">{{ u[0].artist_folder or "(none)" }}</a>{% if u[0].artist_folder %} <a class="muted" style="font-size: 13px; font-weight: normal" href="/audit/{{ u[0].artist_folder|urlencode }}">where its files are</a>{% endif %}{% if imports|length > 1 and imports.get(u[0].artist_folder) %} {{ import_button(u[0].artist_folder, imports[u[0].artist_folder], "choose") }}{% endif %}</h2>{% endif %}
     {% if u[0].set %}
       <section class="set">
         <div class="muted">One set of {{ u[0].set|length }} disc folders: {% for s in u[0].set %}{{ s.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if u|length < u[0].set|length %} ({{ u|length }} in this filter){% endif %}. A set is picked on one release; the import takes the discs together.</div>
