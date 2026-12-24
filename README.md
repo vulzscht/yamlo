@@ -64,7 +64,10 @@ person takes of it becomes a delete a person runs on `/deletes`.
 The Downloads page (`/downloads`) holds the releases of the downloads folder
 against an artist's old folder and the library, track by track: the same
 audio, or the same title and a length within four seconds; the tracks of a
-disc image count by its cue sheet. A person picks what to bring in and which
+disc image count by its cue sheet. Copies of one album among the downloads
+stand together, held against each other by their sound: whether they are the
+same master, and how much dynamic range each has. One of them is ticked. A
+person picks what to bring in and which
 old releases to drop. What comes in is hard links, so it takes no space and
 the torrents go on seeding: the import splits an image straight from its
 link, and gives a separate track its own copy just before it tags it. An old

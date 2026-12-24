@@ -144,6 +144,23 @@ def test_one_pressing_of_an_album_is_suggested():
     assert bring.suggest([[("a", 30, True)], new(("b", 9))], [20, 20]) == [0]  # broken here
 
 
+@needs_tools
+def test_one_copy_of_each_album_is_ticked(s):
+    for d in ("Album (2006)", "Album", "Else"):
+        for n, t in enumerate(("Alpha", "Beta", "Gamma")):
+            tune(s.downloads_dir / "Band" / d / f"{t if d != 'Else' else t[::-1]}.wav", 30 + 9 * n, n + 2)
+    tune(s.downloads_dir / "Band" / "Album (2006)" / "Bonus <b>.wav", 20, 7)
+    tune(s.music_root / "Band" / "Old" / "Alpha.wav", 30, 9)
+    app, r = compared(s)
+    new = {x["folder"]: x for x in r["result"]["new"]}
+    assert {f: x["pick"] for f, x in new.items()} == {
+        "Band/Album": False, "Band/Album (2006)": True, "Band/Else": True}  # fmt: skip
+    assert new["Band/Album (2006)"]["copies"][0]["more"] == [] and new["Band/Album"]["copies"][0]["copies"] == 2
+    page = app.get("/downloads/Band").text
+    assert "2 copies of one album" in page and "One copy only" in page and "Bonus &lt;b" in page
+    assert page.count('data-bring="') == 3
+
+
 def test_the_library_counts_too(s, tmp_path):
     lib = tmp_path / "beets.db"
     c = sqlite3.connect(lib)

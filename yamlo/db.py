@@ -249,6 +249,15 @@ MIGRATIONS = [
         updated TEXT NOT NULL
     );
     """,
+    # copies of one album in the downloads, measured (copies.py). key: the
+    # files and the stretches of them; result: range, clipped, master per copy
+    """
+    CREATE TABLE sounds (
+        key TEXT PRIMARY KEY,
+        result TEXT NOT NULL,
+        updated TEXT NOT NULL
+    );
+    """,
 ]
 
 

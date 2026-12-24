@@ -29,6 +29,7 @@
     select { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
     input[type="text"] { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
     #bar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 10px 0; margin-top: 20px; }
+    tr.head th { padding-top: 16px; color: var(--fg); }
     td { overflow-wrap: anywhere; } td.n { overflow-wrap: normal; white-space: nowrap; }
   </style>
 <body>
@@ -36,11 +37,12 @@
   <h1>{{ a.artist }}</h1>
   <p class="muted"><a href="/">yamlo</a> · <a href="/downloads">Downloads</a>{% if a.status %} · {{ a.status }}{% endif %}{% if a.updated %} · compared {{ a.updated }}{% endif %}</p>
   {{ how([
-  "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked are the releases that add something: at least a quarter of their tracks is nowhere yet, or one is broken in the old folder. Of several pressings of an album, one is ticked.",
+  "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked is one copy of each album the library lacks. Or tick only what neither the old folder nor the library has.",
+  "Copies of one album stand together. Lossless goes before lossy, a CD before a vinyl rip, whole tracks before shorter ones; then the copy with the most dynamic range, then the one with more tracks.",
   "<b>drop</b> sets an old release aside, so the import takes the new one only. Its line says which tracks would be lost, counting what is ticked, the library, and the old releases that stay.",
   "Run the artist on <a href='/queue'>Queue</a> and look at the result.",
   "Then <b>plan the delete</b> of what was set aside; you read the list and run it on <a href='/deletes'>Deletes</a>. Until then <b>put back</b> undoes it."],
-  note="The import splits a disc image straight from its link. Separate tracks get their own copy just before they are tagged, so the seeded files never change. A match is the same audio, or the same title and a length within 4 seconds: it does not say that it is the same master.") }}
+  note="The import splits a disc image straight from its link. Separate tracks get their own copy just before they are tagged, so the seeded files never change. A match is the same audio, or the same title and a length within 4 seconds: it does not say that it is the same master. The copies in the downloads are also held against each other by their sound, on up to five tracks: <b>range</b> is how far the peaks stand above the loudest parts, in dB; a more compressed master has less. It is measured where the copies are not all one master. Vinyl rips measure higher than they are.") }}
   <p id="msg" class="muted"></p>
   <p><button id="compare">{{ "compare again" if a.summary else "compare" }}</button>
     {% if rest %}<select id="also" aria-label="Another folder of the downloads"><option value="">with another folder of the downloads…</option>{% for f in rest %}<option>{{ f }}</option>{% endfor %}</select>{% endif %}</p>
@@ -55,16 +57,21 @@
   {% if not a.summary %}<p class="muted">Not compared yet.</p>{% else %}
   <h2>In the downloads ({{ r.new|length }})</h2>
   {% if r.new %}
+  <p><button data-tick="pick">tick one copy of each album</button> <button data-tick="adds">tick only what is new here</button></p>
   <div class="wrap"><table>
-    <tr><th>Bring in</th><th>Release</th><th class="n">Tracks</th><th class="n">GB</th><th>Format</th><th>New tracks</th><th class="n">In the old folder</th><th class="n">In the library</th></tr>
-    {% for i in order %}{% set x = r.new[i] %}
+    <tr><th>Bring in</th><th>Release</th><th class="n">Tracks</th><th class="n">GB</th><th>Format</th><th class="n">Range</th><th>Against the copy taken</th><th>New tracks</th><th class="n">In the old folder</th><th class="n">In the library</th></tr>
+    {% for g in shown %}
+    <tr class="head"><th colspan="10">{% if g.title == "copies" %}{{ g.rows|length }} copies of one album{% elif g.title == "sets" %}Sets of several albums{% else %}One copy only{% endif %}</th></tr>
+    {% for i in g.rows %}{% set x = r.new[i] %}{% set d = said[i] %}
     <tr>
       <td>{% if x.here %}<span class="ok">brought in</span>{% elif x.unfinished %}<span class="warn">not finished</span>{% else %}<input type="checkbox" data-bring="{{ i }}" aria-label="Bring in {{ x.folder }}"{% if x.pick %} checked{% endif %}>{% endif %}</td>
       <td>{{ x.folder }}</td><td class="n">{{ x.tracks }}</td><td class="n">{{ "%.2f"|format(x.bytes / 1e9) }}</td><td>{{ x.codecs }}</td>
+      <td class="n">{{ d.range }}</td>
+      <td>{% for look, text, than in d.lines %}<div class="{{ look }}">{{ text }}{% if than %} <span class="muted">{{ than }}</span>{% endif %}</div>{% endfor %}{% if d.more %}<details><summary>{{ d.more|length }} {{ "track" if d.more|length == 1 else "tracks" }} that one lacks</summary>{% for t in d.more %}{{ t }}<br>{% endfor %}</details>{% endif %}</td>
       <td>{% if x.fresh %}<details><summary>{{ x.fresh|length }}{% if x.other_length %} <span class="muted">({{ x.other_length }} with another length)</span>{% endif %}{% if x.mends %} <span class="ok">{{ x.mends }} broken in the old folder</span>{% endif %}</summary>{% for t in x.fresh %}{{ t }}<br>{% endfor %}</details>{% elif x.same == x.audio %}<span class="muted">none: the same files</span>{% else %}<span class="muted">none</span>{% endif %}</td>
       <td class="n">{{ x.old or "" }}</td><td class="n">{{ x.library or "" }}</td>
     </tr>
-    {% endfor %}
+    {% endfor %}{% endfor %}
   </table></div>
   {% else %}<p class="muted">No folder of the downloads is named after this artist. Choose one above.</p>{% endif %}
   <h2>Old releases ({{ r.old|length }})</h2>
@@ -149,6 +156,10 @@
   if (document.getElementById("go")) {
     all("input[data-bring], input[data-drop]").forEach(i => i.onchange = show);
     show();
+    all("button[data-tick]").forEach(b => b.onclick = () => {
+      all("input[data-bring]").forEach(i => { i.checked = !!fresh[+i.dataset.bring][b.dataset.tick]; });
+      show();
+    });
     const covered = document.getElementById("covered");
     if (covered) covered.onclick = () => {
       // one at a time, so of two copies one stays; those with broken files first

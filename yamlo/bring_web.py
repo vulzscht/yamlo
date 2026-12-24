@@ -38,6 +38,50 @@ class BackBody(BaseModel):
     folder: str
 
 
+def _albums(new: list[dict]) -> list[dict]:
+    """The releases for the page: the copies of one album together, the one
+    that is ticked first; sets of several albums at the end."""
+    groups, sets = {}, []
+    for i, r in enumerate(new):
+        ids = {c["album"] for c in r.get("copies", [])}
+        if len(ids) > 1 and any(c["copies"] > 1 for c in r["copies"]):
+            sets.append(i)
+        else:
+            groups.setdefault(min(ids, default=f"-{i}"), []).append(i)
+    out = [sorted(g, key=lambda i: (not (new[i]["here"] or new[i]["pick"]), i)) for g in groups.values()]
+    out.sort(key=lambda g: len(g) == 1)
+    return [{"title": "copies", "rows": g} for g in out if len(g) > 1] + [
+        {"title": title, "rows": rows} for title, rows in (
+            ("sets", sets), ("single", [g[0] for g in out if len(g) == 1])) if rows]  # fmt: skip
+
+
+def _said(new: list[dict], i: int) -> dict:
+    """In words, how a release differs from the copies that are ticked."""
+    ranges, lines, more = [], [], []
+    for c in new[i].get("copies", []):
+        if c["range"] is not None:
+            ranges.append(c["range"])
+        if c["shelf"]:
+            lines.append(("ok", "in the library", ""))
+        if c["copies"] < 2 or c["than"] == i:
+            continue
+        than = new[c["than"]]["folder"]
+        if c["same"]:
+            lines.append(("muted", "the same sound as", than))
+        elif c["same"] is None:
+            lines.append(("muted", "not measured against", than))
+        else:
+            by = f": {c['range']} dB, not {c['than_range']} as in" if c["range"] and c["than_range"] else " than"
+            lines.append(("", f"another master{by}", than))
+        if c["short"]:
+            lines.append(("warn", f"{c['short']} s shorter than the other copies", ""))
+        if c["vinyl"]:
+            lines.append(("warn", "a vinyl rip", ""))
+        more += c["more"]
+    span = "" if not ranges else f"{min(ranges)}" + (f"–{max(ranges)}" if max(ranges) > min(ranges) else "")
+    return {"range": span, "lines": list(dict.fromkeys(lines)), "more": more}
+
+
 def register(app: FastAPI, settings, status, who) -> None:
     def conn():
         return db.connect(settings.app_db)
@@ -98,10 +142,11 @@ def register(app: FastAPI, settings, status, who) -> None:
         finally:
             c.close()
         r = a["result"] or {"new": [], "old": [], "tops": []}
-        order = sorted(range(len(r["new"])), key=lambda i: (not r["new"][i]["pick"], -len(r["new"][i]["fresh"])))
+        shown = _albums(r["new"])
         rest = [f for f in bring.top_folders(settings) if f not in r["tops"]]
         return TEMPLATES.TemplateResponse(request, "downloads_artist.html", {
-            "a": a, "r": r, "rest": rest, "order": order})  # fmt: skip
+            "a": a, "r": r, "rest": rest, "shown": shown, "said": [_said(r["new"], i) for i in range(len(r["new"]))],
+        })  # fmt: skip
 
     @app.get("/api/v1/downloads")
     def api_list() -> dict:
@@ -116,7 +161,11 @@ def register(app: FastAPI, settings, status, who) -> None:
     @app.get("/api/v1/downloads/{artist}")
     def api_one(artist: str) -> dict:
         """One artist's comparison. `new`: releases of the downloads, `fresh`
-        the titles neither the old folder nor the library has. `old`: the
+        the titles neither the old folder nor the library has, `adds` whether
+        that makes it worth having beside the old folder, `pick` the one copy
+        of each album to take, `copies` its discs against the copies in other
+        releases: dynamic range in dB, whether `than` (a number in `new`) is
+        the same master, seconds missing, titles only this one has. `old`: the
         artist's own releases, a row per track: title, the numbers of the
         `new` releases that have it, whether the library has it, whether what
         has it is as good (lossless, or the old one is lossy too), and the
