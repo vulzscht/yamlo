@@ -42,15 +42,19 @@ log = logging.getLogger("yamlo.identify")
 
 SOURCE = "artist-first"
 WHO = "identify"
+# nobody waits for this task, and one unanswered question leaves a card
+# undecided: a busy MusicBrainz is asked this many times
+BUSY_ATTEMPTS = 20
 CANDIDATES_KEPT = 50  # editions written as candidates, best first
 NOT_AGAIN = ("imported", "problems", "double", "gone")
 
 
-def client_for(settings) -> Client:
+def client_for(settings, busy_attempts: int | None = None) -> Client:
     """The shared client, its answers cached in the cache dir (the data dir's
     http-cache unless the settings name another)."""
     cache = settings.http_cache_dir or os.path.join(str(settings.data_dir), "http-cache")
-    return Client(settings.user_agent, cache_dir=str(cache), discogs_token=settings.discogs_token)
+    return Client(settings.user_agent, cache_dir=str(cache), discogs_token=settings.discogs_token,
+                  busy_attempts=busy_attempts)  # fmt: skip
 
 
 def select(conn, args: dict) -> list:
@@ -192,6 +196,7 @@ def identify_artist(web: Web, rows: list, conn, task_id: int, counts: Counter) -
         return {}
     outs: dict[str, dict] = {}
     for r in todo:
+        _heartbeat(conn, task_id)
         before = web.failures
         try:
             out = decide(web, views[r["id"]], art)
@@ -218,7 +223,7 @@ def identify_artist(web: Web, rows: list, conn, task_id: int, counts: Counter) -
 
 def step(run: tasks.Run) -> dict:
     conn = run.conn
-    client = run.ctx.get("client") or client_for(run.settings)
+    client = run.ctx.get("client") or client_for(run.settings, busy_attempts=BUSY_ATTEMPTS)
     web = Web(client, discogs=bool(getattr(client, "discogs_token", "")))
     rows = select(conn, run.args)
     by_artist: dict[str, list] = defaultdict(list)

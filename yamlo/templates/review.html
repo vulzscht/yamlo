@@ -109,6 +109,7 @@
         <span class="pill">not identified yet</span>{% if v.earlier %} the earlier tool suggested <a href="{{ v.earlier.url }}" target="_blank" rel="noopener">{{ v.earlier.value }}</a>{% if v.earlier.why %} ({{ v.earlier.why }}){% endif %}{% endif %}
       {% else %}
         <span class="pill">not identified yet</span>
+        {% if c.status == "waiting" and not c.tasks %}<span class="muted">No releases have been looked up, or MusicBrainz or Discogs did not answer. They are asked again every six hours, or when you press "look for albums without a card" on the <a href="/review">review page</a>.</span>{% endif %}
       {% endif %}
       {% if v.artist %}<div class="muted" style="font-size: 13px">artist: {{ v.artist }}{% if v.artist_why %} ({{ v.artist_why }}){% endif %}</div>{% endif %}
     </div>

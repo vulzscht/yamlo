@@ -13,6 +13,7 @@ class Fake:
     def __init__(self):
         self.answers: list[int] = []
         self.seen: list[dict] = []
+        self.retry_after: str | None = None
 
     def handler(self):
         fake = self
@@ -24,6 +25,8 @@ class Fake:
                 body = json.dumps({"ok": True, "path": self.path}).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
+                if code == 503 and fake.retry_after is not None:
+                    self.send_header("Retry-After", fake.retry_after)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -58,6 +61,41 @@ def test_retries_503_then_succeeds(server, client):
     assert client.get_json(server.url + "/x")["ok"] is True
     assert client.requests == 3
     assert client.slept == [1.0, 2.0]  # backoff grows
+
+
+def test_a_busy_server_is_asked_longer(server, client):
+    client.busy_attempts, server.retry_after = 12, "1"
+    server.answers = [503] * 11
+    assert client.get_json(server.url + "/x")["ok"] is True
+    assert client.requests == 12
+    assert client.slept == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10]
+
+
+def test_a_server_that_stays_busy_does_not_cost_the_full_wait_every_time(server, client):
+    client.busy_attempts, server.retry_after = 6, "1"
+    server.answers = [503] * 6 + [503] * 4
+    for tries in (6, 10):
+        with pytest.raises(net.NetError):
+            client.get_json(server.url + "/x")
+        assert client.requests == tries
+    client.get_json(server.url + "/x")  # it answers again, and is waited for again
+    server.answers = [503] * 5
+    assert client.get_json(server.url + "/y")["ok"] is True
+
+
+def test_only_a_server_that_says_when_is_asked_longer(server, client):
+    client.busy_attempts = 12
+    server.answers = [503] * 4
+    with pytest.raises(net.NetError):
+        client.get_json(server.url + "/x")
+    assert client.requests == 4
+
+
+def test_a_retry_after_longer_than_the_wait_is_kept(server, client):
+    client.busy_attempts, server.retry_after = 5, "30"
+    server.answers = [503]
+    client.get_json(server.url + "/x")
+    assert client.slept == [30]
 
 
 def test_404_is_nothing(server, client):
