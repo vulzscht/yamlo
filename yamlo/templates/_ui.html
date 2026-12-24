@@ -19,9 +19,36 @@
   .menu a[aria-current] { background: var(--act); color: var(--on-act); font-weight: 600; }
   .tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; background: var(--bg); padding: 10px 0; margin: 6px 0; border-bottom: 1px solid var(--line); }
   .tools:not(:has(button)) { border-bottom: 0; padding: 4px 0; }
+  .signin { position: sticky; top: 0; z-index: 9; max-width: 1136px; margin: 0 auto 12px; padding: 10px 12px; background: var(--bg); border: 2px solid var(--bad); border-radius: 8px; }
+  .signin[hidden] { display: none; }
   @media (min-width: 641px) { .tools { position: sticky; top: 0; z-index: 5; } html { scroll-padding-top: 64px; } }
 </style>
 <nav class="menu" aria-label="Pages">
   {% for path, name in [("/", "yamlo"), ("/queue", "Queue"), ("/downloads", "Downloads"), ("/cleanup", "Clean-up"), ("/review", "Review"), ("/library", "Library"), ("/split-albums", "Split albums"), ("/doubles", "Doubles"), ("/covers", "Covers"), ("/deletes", "Deletes"), ("/audit", "Audit"), ("/navidrome", "Navidrome"), ("/play", "Just play")] %}<a href="{{ path }}"{% if path == here %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
 </nav>
+<div class="signin" role="alert" hidden><b>Your sign-in ran out.</b> Nothing you press here works until you sign in again.
+  <button class="main" type="button">reload and sign in</button>
+  <a href="/" target="_blank" rel="noopener">or sign in in a new tab</a>, which keeps what you typed here; then do it again.</div>
+<script>
+  // Behind a sign-in proxy a request without a session is sent on to the
+  // sign-in page, on another host: the browser calls that "Failed to fetch".
+  (() => {
+    const bar = document.currentScript.previousElementSibling, ask = window.fetch.bind(window);
+    bar.querySelector("button").onclick = () => location.reload();
+    window.fetch = async (what, how) => {
+      try {
+        const r = await ask(what, how);
+        bar.hidden = true;
+        return r;
+      } catch (e) {
+        const here = new URL(what.url || what, location.href).origin === location.origin;
+        const r = here && e instanceof TypeError && await ask("/healthz", { redirect: "manual", cache: "no-store" }).catch(() => null);
+        if (!r) throw here && e instanceof TypeError ? new Error("yamlo did not answer; try again in a minute") : e;
+        if (r.type !== "opaqueredirect") throw e;
+        bar.hidden = false;
+        throw new Error("not done: your sign-in ran out");
+      }
+    };
+  })();
+</script>
 {% endmacro %}

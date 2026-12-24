@@ -33,11 +33,14 @@ PAGES = {
 def test_each_page_has_the_menu_and_its_main_action_on_top(tmp_path, path, main):
     r = TestClient(create_app(settings_for(tmp_path))).get(path, headers=ME)
     assert r.status_code == 200
+    # said when a request ends at the sign-in page; it must be in place before the page's own script
+    assert r.text.count("Your sign-in ran out.") == 1
+    assert r.text.index("window.fetch = ") < r.text.index("<main>")
     menu = re.search(r'<nav class="menu".*?</nav>', r.text, re.S).group(0)
     assert menu.count("<a ") == 13
     here = re.findall(r'<a href="([^"]+)" aria-current="page"', menu)
     assert here == ([] if path.startswith("/settings") else ["/" + path[1:].split("?")[0].split("/")[0]])
-    body = r.text.split("<script>\n  const")[0]
+    body = r.text[r.text.index("<main>") :].split("<script>\n  const")[0]
     buttons = re.findall(r'<button[^>]*class="main"[^>]*>(.*?)</button>', body, re.S)
     assert [re.sub(r"<[^>]+>", "", b).strip() for b in buttons] == ([main] if main else [])
     if main and path != "/settings/tokens":
