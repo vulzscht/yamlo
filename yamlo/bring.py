@@ -4,7 +4,9 @@ artist's old releases have in it, and what goes once the new ones are in.
   compare   each release of the downloads that belongs to an artist against
             the artist's folder and against the library, track by track: the
             same audio, or the same title and a length within four seconds.
-            A track inside a disc image counts by its cue sheet. Reads only.
+            A track inside a disc image counts by its cue sheet. Copies of
+            one album are held against each other by their sound, and one of
+            them is ticked (copies.py). Reads only.
   bring     the chosen releases are hard-linked into the artist's folder.
             Nothing is copied and nothing in the downloads changes; the
             import copies what it has to write to (links.py). Old releases
@@ -32,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import mutagen
 
-from . import cleanup, db, deletes, library, links, tasks
+from . import cleanup, copies, db, deletes, library, links, tasks
 from . import library_files as lf
 from .artists import measure, skipped
 from .audio import flac_short, wv_image
@@ -145,10 +147,11 @@ def read(unit: str, root: str, stopping=lambda: False) -> dict:
                 starts = []
             ends = [at for _, at in starts[1:]] + [a["seconds"] * FRAMES]
             if starts:
-                tracks += [{"title": t.get("title") or f"Track {i:02d}", "seconds": (end - at) / FRAMES, "file": a}
+                tracks += [{"title": t.get("title") or f"Track {i:02d}", "seconds": (end - at) / FRAMES, "file": a,
+                            "at": at / FRAMES}
                            for i, ((t, at), end) in enumerate(zip(starts, ends, strict=True), 1)]  # fmt: skip
             else:
-                tracks.append({"title": a["title"], "seconds": a["seconds"], "file": a})
+                tracks.append({"title": a["title"], "seconds": a["seconds"], "file": a, "at": 0.0})
     for t in tracks:
         t["key"] = title_key(t["title"])
     return {"folder": os.path.relpath(unit, root), "files": files, "tracks": tracks, "bytes": nbytes,
@@ -268,7 +271,7 @@ def still_broken(settings, artist: str) -> set[str]:
         return {p for p, ok in zip(paths, good, strict=True) if not ok}
 
 
-def compare(settings, artist: str, also: list[str], stopping=lambda: False) -> dict:
+def compare(settings, artist: str, also: list[str], stopping=lambda: False, cache=None) -> dict:
     down, top = downloads(settings), cleanup.artist_dir(settings, artist)
     names = tops(settings, artist, also)
     leave = {os.path.join(down, n) for n in top_folders(settings)} - {os.path.join(down, n) for n in names}
@@ -284,6 +287,8 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False) -> d
     shelf = in_library(settings, artist)
     lib = Finder([{"files": [], "tracks": [{**t, "file": t} for t in shelf]}])
     in_old, in_new = Finder(good), Finder(new)
+    # copies of one album whose titles are written otherwise
+    spelt_old, spelt_new = copies.also_there(new, good), copies.also_there(old, new)
     # a broken file here is no reason to leave the good one out, but the very
     # same bytes from the downloads would mend nothing
     broken = defaultdict(list)
@@ -293,16 +298,17 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False) -> d
                 broken[a["size"]].append(a["path"])
     hurt = {t["key"] for r in old for t in r["tracks"] if t["file"]["path"] in stops} - {""}
     out_new, out_old, lacking = [], [], []
-    for r in new:
+    for n, r in enumerate(new):
         same = {a["path"]: in_old.file(a)
                 or any(cleanup.same_bytes(a["path"], b, stopping) for b in broken.get(a["size"], ()))
                 for a in r["files"]}  # fmt: skip
         fresh, n_old, n_lib, other, mends = [], 0, 0, 0, 0
         lacking.append([])
-        for t in r["tracks"]:
+        for i, t in enumerate(r["tracks"]):
             if stopping():
                 raise tasks.Interrupted()
-            o, li = bool(same[t["file"]["path"]] or in_old.track(t)), bool(lib.track(t))
+            o = bool(same[t["file"]["path"]] or in_old.track(t) or spelt_old.get((n, i)))
+            li = bool(lib.track(t))
             n_old, n_lib = n_old + o, n_lib + li
             if not o and not li:
                 fresh.append(t["title"])
@@ -312,16 +318,20 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False) -> d
         out_new.append({
             **_shape(r), "same": sum(bool(v) for v in same.values()), "old": n_old, "library": n_lib,
             "fresh": fresh, "other_length": other, "mends": mends,
-            "pick": False, "here": bool(r["files"]) and all(a["ino"] in there for a in r["files"]),
+            "adds": False, "here": bool(r["files"]) and all(a["ino"] in there for a in r["files"]),
         })  # fmt: skip
     for i in suggest(lacking, [r["tracks"] for r in out_new], {i for i, r in enumerate(out_new) if r["here"]}):
-        out_new[i]["pick"] = not out_new[i]["here"] and not out_new[i]["unfinished"]
+        out_new[i]["adds"] = not out_new[i]["here"] and not out_new[i]["unfinished"]
+    said, take = copies.compare(new, lambda t: bool(lib.track(t)), {i for i, r in enumerate(out_new) if r["here"]},
+                                cache or copies.Cache(), settings.workers, stopping)  # fmt: skip
+    for i, r in enumerate(out_new):
+        r |= {"copies": said[i], "pick": i in take and not r["here"] and not r["unfinished"]}
     for n, r in enumerate(old):
         same = {a["path"]: in_new.file(a) for a in r["files"]}
         twin = {a["path"]: in_old.file(a) for a in r["files"]}
         rows = []
-        for t in r["tracks"]:
-            hits = same[t["file"]["path"]] | in_new.track(t)
+        for k, t in enumerate(r["tracks"]):
+            hits = same[t["file"]["path"]] | in_new.track(t) | spelt_new.get((n, k), set())
             shelved = lib.track(t)
             beside = {(i, ll) for i, ll in twin[t["file"]["path"]] | in_old.track(t) if i != n}
             better = any(ll for _, ll in hits | shelved | beside) or not t["file"]["lossless"]
@@ -370,7 +380,7 @@ def step_compare(run: tasks.Run) -> dict:
         raise tasks.Stopped(f"not an artist's folder: {artist}")
     row = run.conn.execute("SELECT also FROM brings WHERE artist = ?", (artist,)).fetchone()
     also = json.loads(row["also"]) if row else []
-    result = compare(s, artist, also, run.stopping)
+    result = compare(s, artist, also, run.stopping, copies.Cache(run.conn))
     done = summary(result)
     run.conn.execute(
         """INSERT INTO brings (artist, summary, result, task_id, updated) VALUES (?, ?, ?, ?, ?)
