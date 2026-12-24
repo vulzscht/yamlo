@@ -28,6 +28,7 @@ from . import (
     artists,  # noqa: F401  (registers the scan kind)
     audit,
     bring,  # noqa: F401  (registers the compare, bring and put-back kinds and the replaced delete kind)
+    cards,
     cleanup,  # noqa: F401  (registers the cleanup kind and the clean-up delete kind)
     covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
     db,
@@ -53,6 +54,7 @@ log = logging.getLogger("yamlo.worker")
 SCHEDULES = {
     "intake": (intake.KIND, intake.SCHEDULE_MINUTES, intake.configured),
     "audit": (audit.KIND, audit.SCHEDULE_MINUTES, audit.configured),
+    "cards": (cards.KIND, cards.SCHEDULE_MINUTES, cards.configured),
     "play": (play.MARKED, play.SCHEDULE_MINUTES, play.configured),
 }
 

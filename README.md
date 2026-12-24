@@ -20,7 +20,8 @@ yamlo does what beets alone does not:
 (`yamlo artist <folder>`: decode, normalise, ALAC twins, manifest, the
 tagger, identify, check, extras, torrents, park, tidy) and as a worker task,
 one step at a time. The Review page (`/review`) shows each album the tagger
-did not take with its verdict and candidates; a person picks there, and the
+did not take with its verdict and candidates (an import makes the cards of
+what it parked and looks up their releases); a person picks there, and the
 import, undo and reimport run as tasks. The Covers page (`/covers`) lists
 odd covers first (no cover, far from square, over 20 MB, one image on albums
 of other titles, no Cover Art Archive front) and replaces one from the
