@@ -5,7 +5,9 @@
   POST /api/v1/play            {"source", "album_artist"?}: queue the task that
                                puts a folder there, or makes its cues anew
 
-Taking one out is a delete (`play-remove`): a person runs it on /deletes."""
+Taking one out is a delete (`play-remove`), and so is taking the split copies
+of its albums out of the library (`split-copies`, play_over.py): a person
+runs it on /deletes."""
 
 import json
 import os
@@ -16,7 +18,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from . import db, play
+from . import db, play, play_over
 from .review import Refused
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -93,7 +95,9 @@ def register(app: FastAPI, settings, status, who) -> None:
             ctx = listing(c, request.query_params.get("in", ""))
         finally:
             c.close()
-        return TEMPLATES.TemplateResponse(request, "play.html", {**ctx, "inside": ctx["in"], "marker": play.MARKER})
+        return TEMPLATES.TemplateResponse(
+            request, "play.html", {**ctx, "inside": ctx["in"], "marker": play.MARKER, "over": play_over.KIND}
+        )
 
     @app.get("/api/v1/play")
     def api_list(inside: str = "") -> dict:
