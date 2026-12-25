@@ -6,6 +6,7 @@ import csv
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 
 from test_beets import OFFLINE
 from test_pipeline import needs_tools, settings_for
@@ -247,6 +248,8 @@ def test_disc_folders_picked_as_one_release_are_gathered_and_mapped(tmp_path, mo
     # the vinyl repeats CD1's songs at near-equal lengths: CD1 must still land on medium 1
     vinyl = {"position": 3, "format": '12" Vinyl', "tracks": [tr(1, "One", 4.3), tr(2, "Two", 5.6)]}
     release = {"id": "rel-1", "title": "Box", "date": "1990-05", "artist-credit": [{"name": "Tone Maker"}],
+               "release-group": {"id": "rg-1", "first-release-date": "1977-10", "primary-type": "Album",
+                                 "secondary-types": ["Live"]},
                "media": [{"position": 1, "format": "CD", "tracks": [tr(1, "One", 4.0), tr(2, "Two", 5.5)]},
                          {"position": 2, "format": "CD", "tracks": [tr(1, "Three", 3.2)]}, vinyl]}  # fmt: skip
     monkeypatch.setattr(picks, "mb_release", lambda client, mbid: release)
@@ -267,7 +270,38 @@ def test_disc_folders_picked_as_one_release_are_gathered_and_mapped(tmp_path, mo
     discs = sorted((MediaFile(os.path.join(lib, p)).disc, MediaFile(os.path.join(lib, p)).title)
                    for p in audio_under(lib))  # fmt: skip
     assert discs == [(1, "One"), (1, "Two"), (2, "Three")]
-    assert MediaFile(os.path.join(lib, audio_under(lib)[0])).mb_albumid == "rel-1"
+    m = MediaFile(os.path.join(lib, audio_under(lib)[0]))
+    assert m.mb_albumid == "rel-1"
+    # the folder is named by the album's first year, not the edition's; its types as beets writes them
+    assert {os.path.dirname(p) for p in audio_under(lib)} == {os.path.join("Tone Maker", "1977 - Box")}
+    assert (m.year, m.original_year, m.original_month, m.albumtype, m.albumtypes) == (
+        1990, 1977, 10, "album", ["album", "live"])  # fmt: skip
+
+
+def test_a_cover_is_fetched_for_an_as_is_import_and_its_absence_is_said(tmp_path):
+    folder, album = str(tmp_path / "in"), str(tmp_path / "lib" / "Box")
+    art = tmp_path / "cover.jpg"
+    pl = picks.Place("A", str(tmp_path / "A"))
+    os.makedirs(pl.bdir)
+    picks.append_tsv(pl.moves, [["t", "item_moved", f"{folder}/{n}.flac", f"{album}/{n}.flac"] for n in (1, 2)])
+    calls = []
+
+    def run(args, logs=None, timeout=0):
+        calls.append(args)
+        out = "7\n7\n" if args[:3] == ["ls", "-f", "$album_id"] else str(art) if "-a" in args else ""
+        return SimpleNamespace(stdout=out, stderr="", returncode=0)
+
+    beets = SimpleNamespace(plugins=None, run=run)
+    ctx = SimpleNamespace(beets=beets)
+    assert picks.fetch_cover(ctx, pl, folder, 0) == "no cover found (see Covers)"
+    assert ["fetchart", "-q", "id:7"] in calls
+    art.write_bytes(b"jpg")
+    assert picks.fetch_cover(ctx, pl, folder, 0) == ""
+    # nothing moved by this import, or no fetchart: nothing asked
+    calls.clear()
+    assert picks.fetch_cover(ctx, pl, folder, 2) == ""
+    beets.plugins = OFFLINE
+    assert picks.fetch_cover(ctx, pl, folder, 0) == "" and calls == []
 
 
 @needs_tools

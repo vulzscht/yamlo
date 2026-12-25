@@ -45,6 +45,7 @@
   "<b>Suspect matches</b> may be on the wrong release. <b>Part of a bigger release</b> (a box's one disc, a deluxe edition's bonus tracks) and albums that match are fine as they are.",
   "Click an album. Find the right release (its release group on MusicBrainz lists the others; a release only Discogs has works too), paste its id or link, press <b>show the diff</b>.",
   "If the diff looks right (titles and lengths line up), press <b>re-match</b>. It stays grey until the diff is shown, and while the album cannot be re-matched (the diff says why: a file hard-linked to a seeding torrent, a file missing). The task's end shows below the diff.",
+  "A missing year or cover: open the album, leave its own release in the box, <b>show the diff</b>, <b>re-match</b>.",
   "<b>No release: imported as-is</b> albums take the same steps."]) }}
   <div class="wrap"><table id="albums"></table></div>
   <div id="album"></div>
@@ -82,7 +83,7 @@
         `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th><th class="n">length</th><th>format</th><th>file</th></tr>` +
         a.items.map((i) => `<tr><td>${esc(i.disc)}</td><td>${esc(i.track)}</td><td>${esc(i.title)}</td><td>${esc(i.artist)}</td><td>${esc(i.albumartist)}</td>` +
           `<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
-        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" placeholder="MusicBrainz or Discogs release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span>` +
+        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" value="${esc(a.mb_albumid || "")}" placeholder="MusicBrainz or Discogs release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span>` +
         ` <label id="keep" hidden><input type="checkbox" name="keep_titles"> keep the titles here <span class="muted">(Discogs: an unofficial release's entry may carry typos)</span></label></form><div id="diff"></div>`;
       const f = document.getElementById("rematch");
       f.diff.addEventListener("click", async (ev) => {
@@ -92,7 +93,7 @@
           document.getElementById("diff").innerHTML = `<p>${esc(d.release.artist)} – ${esc(d.release.title)} (${esc(d.release.date || "")} ${esc(d.release.country || "")}, ${esc(d.release.media.join(" + "))}):` +
             ` <span class="${d.count.album === d.count.release ? "ok" : "bad"}">${d.count.album} tracks here, ${d.count.release} on the release</span>,` +
             ` <span class="${d.discs.album === d.discs.release ? "ok" : "bad"}">${d.discs.album} discs here, ${d.discs.release} media</span>,` +
-            ` ${d.titles_differ} titles and ${d.lengths_differ} lengths differ${d.same_release ? " · <b>the album is on this release already</b>" : ""}</p>` +
+            ` ${d.titles_differ} titles and ${d.lengths_differ} lengths differ${d.same_release ? " · <b>the album is on this release already</b>: a re-match writes its tags again and fills in a missing year or cover" : ""}</p>` +
             (d.refused ? `<p class="bad">cannot be re-matched: ${esc(d.refused)}</p>` : "") +
             `<div class="wrap"><table><tr><th>#</th><th>here</th><th class="n">length</th><th>release</th><th class="n">length</th><th class="n">Δ s</th></tr>` +
             d.tracks.map((r) => `<tr><td>${r.n}</td><td class="${r.title_differs ? "differs" : ""}">${r.item ? esc(`${r.item.disc ?? ""}-${r.item.track ?? ""} ${r.item.title}`) : "<span class='bad'>none</span>"}</td>` +
@@ -100,7 +101,7 @@
               `<td class="n">${r.release ? secs(r.release.seconds) : ""}</td><td class="n ${r.length_differs ? "differs" : ""}">${r.delta ?? ""}</td></tr>`).join("") + "</table></div>";
           f.go.disabled = !!d.refused;
           document.getElementById("keep").hidden = !String(d.release.id || "").startsWith("discogs:");
-          document.getElementById("go-hint").textContent = d.refused ? "cannot be re-matched (see below)" : d.same_release ? "the album is on this release already" : "";
+          document.getElementById("go-hint").textContent = d.refused ? "cannot be re-matched (see below)" : d.same_release ? "the same release: fills in a missing year or cover" : "";
         } catch (e) { say(String(e.message || e), true); }
       });
       f.go.addEventListener("click", async (ev) => {

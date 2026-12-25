@@ -19,8 +19,9 @@ By the pick's kind:
             refused before, and beets runs with the doubles guard off,
             overlay `kept`). A rip in disc folders, or a release of
             several media, is matched medium by medium (`media.map_discs`,
-            `map_sequence`), tagged from those media and imported as it is;
-            otherwise `beet import --search-id` with the picked overlay.
+            `map_sequence`), tagged from those media and imported as it is,
+            its cover then fetched (beets looks for none on the web in an
+            as-is import); otherwise `beet import --search-id` with the picked overlay.
   discogs   a Discogs release (needs a token), its tags written, then as it is
   bandcamp  a Bandcamp album page (its embedded album data), the same way
   manual    a person's details as JSON (inline, or a file's path): artist,
@@ -66,6 +67,7 @@ from datetime import UTC, datetime
 
 from . import db, navidrome, review, tasks
 from . import library_files as lf
+from .beets import PLUGINS
 from .media import DISC_MARK, Counts, Folder, count_check, disc_folders, map_discs, map_sequence, scramble_check
 from .net import Client, NetError, discogs_release, musicbrainz
 from .pipeline import Locked, Stop, audio_count, lock, lock_holder, make_beets, work_dir
@@ -360,8 +362,10 @@ def _say(pl: Place, lines: list[str]) -> None:
 
 def run_import(ctx: Ctx, pl: Place, folder: str, picked: str, back=(), search_id: str | None = None,
                as_is: bool = False, sets: dict | None = None, expected: dict | None = None,
-               missing=(), scramble: str | None = None) -> tuple[str, int, str]:  # fmt: skip
-    """`beet import -q -I` of the folder with the picked overlay, then the check."""
+               missing=(), scramble: str | None = None, cover: bool = False) -> tuple[str, int, str]:  # fmt: skip
+    """`beet import -q -I` of the folder with the picked overlay, then the
+    check. cover: a cover is fetched when the import set none (before the
+    check, which so covers the files it is embedded into)."""
     remove_alac_twins(folder, os.path.join(pl.out, "alac-twins.tsv"))
     before = {d: audio_count(d) for d in leaves(folder)}
     moves_before, doubles_before = len(read_tsv(pl.moves)), len(read_tsv(pl.doubles))
@@ -374,8 +378,30 @@ def run_import(ctx: Ctx, pl: Place, folder: str, picked: str, back=(), search_id
                                  search_ids=[search_id] if search_id else [], as_is=as_is, flat=flat,
                                  decided=True, log_file=logfile)  # fmt: skip
     _say(pl, [f"[{now()}] import {folder} ({picked}){' as is' if as_is else ''}", *(r.stdout + r.stderr).splitlines()])
-    return after_import(pl, folder, r.returncode, moves_before, doubles_before, before, back, logfile, expected,
-                        missing, scramble, ctx.beets)  # fmt: skip
+    note = fetch_cover(ctx, pl, folder, moves_before) if cover and r.returncode == 0 else ""
+    status, n, detail = after_import(pl, folder, r.returncode, moves_before, doubles_before, before, back, logfile,
+                                     expected, missing, scramble, ctx.beets)  # fmt: skip
+    return status, n, f"{detail}; {note}" if note else detail
+
+
+def fetch_cover(ctx: Ctx, pl: Place, folder: str, moves_before: int) -> str:
+    """The cover of the album the folder was just imported as: beets'
+    fetchart, by the release's id, embedded as an import's is. An album that
+    has one keeps it. What to say of it; never a reason for the import to
+    fail."""
+    if "fetchart" not in (PLUGINS if ctx.beets.plugins is None else ctx.beets.plugins):
+        return ""
+    dirs = {os.path.dirname(r[3]) for r in read_tsv(pl.moves)[moves_before:] if len(r) >= 4 and under(r[2], folder)}
+    ids = set()
+    for d in dirs:
+        ids |= set(ctx.beets.run(["ls", "-f", "$album_id", f"path:{d}"]).stdout.split())
+    if len(ids) != 1:
+        return ""
+    query = f"id:{ids.pop()}"
+    r = ctx.beets.run(["fetchart", "-q", query], timeout=600)
+    _say(pl, [f"[{now()}] fetchart {query}", *(r.stdout + r.stderr).splitlines()])
+    art = ctx.beets.run(["ls", "-a", "-f", "$artpath", query]).stdout.strip()
+    return "" if art and os.path.isfile(art) else "no cover found (see Covers)"
 
 
 def after_import(pl: Place, folder: str, rc: int, moves_before: int, doubles_before: int, before: dict[str, int],
@@ -581,6 +607,9 @@ def box_import(ctx: Ctx, pl: Place, folder: str, mbid: str, discs: list[Folder],
     li = (rel.get("label-info") or [{}])[0]
     rg = rel.get("release-group") or {}
     year, month, day = _ymd(rel.get("date"))
+    # the album's own year (the folder is named by it) and types, as beets' match writes them
+    first_year, first_month, first_day = _ymd(rg.get("first-release-date"))
+    types = [x.lower() for x in (rg.get("primary-type"), *(rg.get("secondary-types") or [])) if x]
     alb_artist = credit(rel.get("artist-credit"))
     alb_artist_id = ((rel.get("artist-credit") or [{}])[0].get("artist") or {}).get("id")
     plan = []
@@ -595,6 +624,8 @@ def box_import(ctx: Ctx, pl: Place, folder: str, mbid: str, discs: list[Folder],
                 "track": int(t.get("position") or 0), "tracktotal": len(medium["tracks"]),
                 "disc": pos, "disctotal": len(media), "disctitle": medium.get("title") or None,
                 "year": year, "month": month, "day": day,
+                "original_year": first_year, "original_month": first_month, "original_day": first_day,
+                **({"albumtype": types[0], "albumtypes": types} if types else {}),
                 "mb_albumid": mbid, "mb_releasetrackid": t.get("id"), "mb_trackid": rec.get("id"),
                 "mb_releasegroupid": rg.get("id"), "mb_albumartistid": alb_artist_id,
                 "label": (li.get("label") or {}).get("name") or None,
@@ -611,7 +642,7 @@ def box_import(ctx: Ctx, pl: Place, folder: str, mbid: str, discs: list[Folder],
     order = sorted(mapped.items(), key=lambda x: x[1][0])
     where = ", ".join(f"{os.path.basename(k)} -> {pos}" for k, (pos, _) in order)
     status, n, detail = run_import(ctx, pl, folder, mbid, back, as_is=True, expected=mapped, missing=missing,
-                                   scramble="full")  # fmt: skip
+                                   scramble="full", cover=True)  # fmt: skip
     return status, n, f"{len(mapped)} discs onto media {where}; {detail}"
 
 

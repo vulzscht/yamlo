@@ -206,6 +206,15 @@ def test_every_page_says_how_it_works(tmp_path):
         assert r.status_code == 200 and 'class="how"' in r.text and "<ol><li>" in r.text, path
 
 
+def test_beets_log_says_when_the_album_was_skipped(tmp_path):
+    log = tmp_path / "import.log"
+    assert not rematch.skipped(str(log))
+    log.write_text("import started now\n")
+    assert not rematch.skipped(str(log))
+    log.write_text("import started now\nskip /lib/A/Album\n")
+    assert rematch.skipped(str(log))
+
+
 def test_release_ids_and_links():
     assert rematch.release_id(REL.upper()) == REL
     assert rematch.release_id(f"https://musicbrainz.org/release/{REL}") == REL
@@ -394,6 +403,15 @@ def test_a_rematch_in_place_keeps_extras_flat_and_audio_unchanged(tmp_path, offl
     ev = w.conn.execute("SELECT who, detail FROM events WHERE kind = 'rematched' AND task_id = ?", (tid,)).fetchone()
     assert ev["who"] == "alice" and json.loads(ev["detail"])["release"] == REL
     assert lock_holder(str(tmp_path / "work")) == ""
+    # onto the release it is on already: taken (an album is no double of itself), what was wrong is written again
+    r = b.run(["modify", "-y", "-M", "-W", f"album_id:{res['album_after']}", "track:1", "title=Wrong"])
+    assert r.returncode == 0, r.stderr
+    tid = rematch.queue(w.conn, res["album_after"], REL, who="alice", plugins=OFFLINE)
+    assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ? AND step = 'back'",
+                                    (tid,)).fetchone()["result"])  # fmt: skip
+    assert (res["status"], res["folder_after"]) == ("rematched", new) and hashes(new) == before
+    assert b.run(["ls", "-f", "$title", f"album_id:{res['album_after']}", "track:1"]).stdout.strip() == "One"
     # a release beets does not find: not taken, the task stops, the extras stay where they were
     tid = rematch.queue(w.conn, res["album_after"], UNKNOWN, who="alice", plugins=OFFLINE)
     assert w.run_once() == "stopped"
