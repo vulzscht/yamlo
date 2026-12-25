@@ -39,6 +39,12 @@ Task kinds:
                 applies to it: its library-remove is planned instead.
                 Never a search by artist and title: it hands back other
                 albums' covers.
+  covers-new    the same for the albums the table does not have as beets
+                has them now: new ones, and those with another folder, cover
+                file, name or release. The worker queues it after any task
+                that left some (an import, a re-match, a delete), once there
+                has been a covers-scan. Albums beets no longer has are gone
+                from the page too.
   cover-apply   one album, one choice: the new cover.jpg is written (none for
                 clear), the old cover goes into `artwork/` under a name that
                 says it was the cover (numbered, never over another file),
@@ -76,6 +82,7 @@ import os
 import re
 import socket
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -116,6 +123,8 @@ PROBLEMS = {
 DONE_STATES = ("applied", "kept", "partial")
 APPLY = "cover-apply"
 SCAN = "covers-scan"
+NEW = "covers-new"
+NEW_AGAIN_HOURS = 6  # a covers-new that failed is not queued again before
 LOOKUP = "covers-lookup"
 
 
@@ -560,14 +569,97 @@ def step_local(run: tasks.Run) -> dict:
         problems = problems_of(cur, same.get(a["id"], []))
         odd += bool(problems)
         changed += store(run.conn, a["id"], a["folder"], problems, candidates_of(a, cur))
-    ids = {a["id"] for a in albums}
-    gone = [r["album_id"] for r in run.conn.execute("SELECT album_id FROM covers WHERE state != 'gone'")]
-    gone = [i for i in gone if i not in ids]
+    gone = drop_gone(run.conn, {a["id"] for a in albums})
+    return {"albums": len(albums), "odd": odd, "changed": changed, "gone": gone}
+
+
+def listed(conn) -> list[int]:
+    return [r["album_id"] for r in conn.execute("SELECT album_id FROM covers WHERE state != 'gone'")]
+
+
+def drop_gone(conn, ids: set[int]) -> int:
+    """The rows of albums beets no longer has: gone."""
+    gone = [i for i in listed(conn) if i not in ids]
     for i in gone:
-        run.conn.execute(
+        conn.execute(
             "UPDATE covers SET state = 'gone', version = version + 1, updated = ? WHERE album_id = ?", (db.now(), i)
         )
-    return {"albums": len(albums), "odd": odd, "changed": changed, "gone": len(gone)}
+    return len(gone)
+
+
+# --- covers-new ----------------------------------------------------------------------------
+
+
+def unlisted(conn, albums: list[dict]) -> list[dict]:
+    """The albums whose row is missing, or was made when the album had another
+    folder, cover file, name or release."""
+    names = ("album", "albumartist", "mb_albumid", "mb_releasegroupid", "artpath")
+    rows = {}
+    for r in conn.execute("SELECT album_id, path, candidates FROM covers WHERE state != 'gone'"):
+        cur = (json.loads(r["candidates"] or "[]") or [{}])[0]
+        rows[r["album_id"]] = (r["path"], *(cur.get(n) for n in names))
+    return [a for a in albums if rows.get(a["id"]) != (a["folder"], *(a[n] for n in names))]
+
+
+def step_new(run: tasks.Run) -> dict:
+    base = str(run.settings.library_dir or "")
+    if base and not os.path.isdir(base):
+        raise tasks.Stopped("the library folder is not there: is the music share mounted?")
+    albums = beets_albums(run.settings.beets_library, base=base)
+    todo = unlisted(run.conn, albums)
+    known = stored(run.conn)
+    ids = {a["id"] for a in albums}
+    known = {i: c for i, c in known.items() if i in ids}
+    downloads = run.settings.downloads_dir
+    index = downloads_dirs(downloads) if any(linked(p) for a in todo for p in a["items"]) else {}
+    odd = 0
+    for a in todo:  # each row written at once: a run cut short goes on where it was
+        if run.stopping():
+            raise tasks.Interrupted()
+        prev = known.get(a["id"]) or {}
+        cur = known[a["id"]] = current_of(a, prev.get("caa"), prev.get("web"), source_of(a, index, downloads))
+        problems = problems_of(cur, same_images(known).get(a["id"], []))
+        odd += bool(problems)
+        store(run.conn, a["id"], a["folder"], problems, candidates_of(a, cur))
+    return {"albums": len(todo), "odd": odd, "gone": drop_gone(run.conn, ids)}
+
+
+def linked(path: str) -> bool:
+    try:
+        return os.stat(path).st_nlink > 1
+    except OSError:
+        return False
+
+
+def queue_new(conn, settings, who: str = "") -> int | None:
+    """A covers-new task when beets has albums the page does not show as they
+    are, or the page has some that beets has not. Not before the first
+    covers-scan, nor while one of the two is open."""
+    path, base = settings.beets_library, str(settings.library_dir or "")
+    if not path or not Path(path).is_file() or (base and not os.path.isdir(base)):
+        return None
+    have = set(listed(conn))
+    if (
+        not have
+        or conn.execute(
+            "SELECT 1 FROM tasks WHERE kind IN (?, ?) AND state IN ('queued', 'running')", (SCAN, NEW)
+        ).fetchone()
+    ):
+        return None
+    last = conn.execute("SELECT state, updated FROM tasks WHERE kind = ? ORDER BY id DESC LIMIT 1", (NEW,)).fetchone()
+    if last and last["state"] != "done":
+        if datetime.now(UTC) - datetime.fromisoformat(last["updated"]) < timedelta(hours=NEW_AGAIN_HOURS):
+            return None
+    albums = beets_albums(path, base=base)
+    if not unlisted(conn, albums) and have <= {a["id"] for a in albums}:
+        return None
+    return tasks.enqueue(conn, NEW, {}, who=who)
+
+
+tasks.kind(NEW, [("new", step_new)])
+
+
+# --- covers-scan, the archive ---------------------------------------------------------------
 
 
 def client_for(settings):
