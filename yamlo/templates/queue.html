@@ -58,14 +58,18 @@
   <h2>Running</h2>
   {% for t in q.running %}
     <div class="card">
-      <b>{{ t.args.artist }}</b>{% if t.args.plan %} <span class="muted">(plan)</span>{% endif %} · task {{ t.id }} · step <b>{{ t.step }}</b> · since {{ t.created }}{% if t.who %} · by {{ t.who }}{% endif %}
+      <b>{% if t.kind == "artist" %}{{ t.about }}{% else %}{{ t.kind }}{% endif %}</b>{% if t.kind != "artist" and t.about %} · {{ t.about }}{% endif %}{% if t.args.plan %} <span class="muted">(plan)</span>{% endif %} · task {{ t.id }}{% if t.step %} · step <b>{{ t.step }}</b>{% endif %} · asked for {{ t.created }}{% if t.who %} · by {{ t.who }}{% endif %}
       {% if t.stop_requested %}<span class="bad"> · stops after this step</span>{% endif %}
       <div class="actions"><button data-act="stop" data-task="{{ t.id }}" {{ 'disabled' if t.stop_requested }}>stop after this step</button></div>
-      <pre>{{ t.log }}</pre>
+      {% if t.log %}<pre>{{ t.log }}</pre>{% endif %}
     </div>
   {% else %}
-    <p class="muted">Nothing runs.{% if q.open_tasks %} Queued: {% for t in q.open_tasks %}{{ t.kind }} {{ t.args.artist or '' }}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+    <p class="muted">Nothing runs.{% if q.waiting %} The next one starts in a few seconds.{% endif %}</p>
   {% endfor %}
+  {% if q.waiting %}
+    <p class="muted">Waiting, in this order:</p>
+    <ol id="waiting">{% for t in q.waiting %}<li>{{ t.kind }}{% if t.about %} · {{ t.about }}{% endif %} <span class="muted">· task {{ t.id }}</span></li>{% endfor %}</ol>
+  {% endif %}
 
   <h2>Stopped ({{ q.stopped|length }})</h2>
   {% for a in q.stopped %}
@@ -164,8 +168,8 @@
       b.disabled = false;
     }
   }));
-  // a running task: the page follows it
-  {% if q.running %}setTimeout(() => location.reload(), 15000);{% endif %}
+  // a running or waiting task: the page follows it
+  {% if q.open_tasks %}setTimeout(() => location.reload(), 15000);{% endif %}
 </script>
 </body>
 </html>
