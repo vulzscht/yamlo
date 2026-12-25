@@ -14,6 +14,8 @@ The base configuration:
   archive again when a request fails.
 - Artwork, rip logs and cue sheets travel with the album, into artwork/
   and rip/ (filetote), from the album's own folders only (ownextras).
+- Tracks numbered by a record's sides (A1, A2, B1) are matched in that
+  order (sides).
 
 Overlays (`beet -c <overlay>`):
   move        move instead of copy (a collection's own folders)
@@ -37,7 +39,7 @@ import yaml
 PLUGIN_DIR = str(Path(__file__).resolve().parent.parent / "beetsplug")
 
 PLUGINS = ["musicbrainz", "chroma", "fetchart", "coverretry", "embedart", "replaygain", "inline", "pressings",
-           "movelog", "filetote", "ownextras", "keepextras"]  # fmt: skip
+           "movelog", "filetote", "ownextras", "keepextras", "sides"]  # fmt: skip
 
 EXTRAS = (".jpg .jpeg .png .gif .bmp .tif .tiff .webp .pdf .log .cue .JPG .JPEG .PNG .GIF .BMP .TIF .TIFF "
           ".WEBP .PDF .LOG .CUE .Jpg .Log .Cue")  # fmt: skip

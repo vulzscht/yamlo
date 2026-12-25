@@ -15,6 +15,8 @@ files: the page's preview and the apply cut the same pixels."""
 import numpy as np
 from PIL import Image, ImageChops, ImageOps
 
+from . import thumbs
+
 LEVELS = (100, 400, 1600)  # px, the long side of the bigger part at each pass of the search
 MIN_OVERLAP = 0.08  # of the shorter part's length along the join
 SHIFT = 0.06  # of the narrower part's width: the most one part sits sideways of the other
@@ -37,7 +39,7 @@ def load(path: str, scale: float, mode: str) -> Image.Image:
     sides times `scale`, decoded at no more than that needs."""
     w, h = oriented_size(path)
     size = (max(1, round(w * scale)), max(1, round(h * scale)))
-    with Image.open(path) as im:
+    with Image.open(thumbs.source(path)) as im:
         im.draft(mode, (size[0], size[1]) if im.getexif().get(0x0112, 1) not in (5, 6, 7, 8) else (size[1], size[0]))
         if im.getexif().get(0x0112, 1) != 1:
             im = ImageOps.exif_transpose(im)
