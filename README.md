@@ -117,11 +117,26 @@ worker` as the second container of the same pod.
 | `YAMLO_NAVIDROME_URL`, `YAMLO_NAVIDROME_USER`, `YAMLO_NAVIDROME_PASSWORD` | Navidrome and an app user (an admin, for scans): scan status and scans (Subsonic), missing files and stars and plays (its own API). The password goes to that address only. Unset: the Navidrome page says so and no scan is queued | unset |
 | `YAMLO_INTAKE_DIR`, `YAMLO_DOWNLOADS_DIR` | the Lidarr intake: Lidarr's media folder, hard-linked into the library every 6 hours; and the torrent client's downloads folder, whose hard links hold back the tag write. Both set: the `intake` schedule is on; on one filesystem with the library | unset |
 | `YAMLO_PLAY_DIR` | the "just play" folder: folders put there from `/play` or by a `.justplay` file are hard-linked as they are, with a clean cue sheet per disc image and a cover, no tagging and no review. A library of its own in a music server that reads cue sheets; on one filesystem with the collection, outside `YAMLO_LIBRARY_DIR`. Unset: off | unset |
+| `YAMLO_REBUILD_DIR` | the records the library can be made again from, and the script that does it (below). On another disk than the collection, and in a backup. Mostly covers: count 1 to 2 MB per album. Unset: off | unset |
 
 **Agents** use the API with a token: a person makes one on `/settings/tokens` (scope `read` or `write`; shown once, kept as a hash) and the program sends `Authorization: Bearer <token>`. A token reaches only `/api/`, never manages tokens and never deletes; it is refused beside a forward-auth header, so serve the API to programs on a route whose proxy strips that header.
 
 `/api/v1/status` has the page's data as JSON; `/api/v1/openapi.json` is
 the API's description. `/healthz` answers without touching any database.
+
+## If the library is lost
+
+The audio of a collection can be downloaded again; the work on it cannot. With `YAMLO_REBUILD_DIR` set, yamlo keeps for each album folder everything but the audio: names, dates, tags, covers, a hash of each track's audio, and where a track was cut from a disc image. It follows the library: once a day and after each import, re-match, cover change or delete.
+
+A script lies beside these records. With the sources downloaded again into any folder:
+
+```bash
+python3 rebuild.pyz --from /path/to/downloads --to /path/to/new-library --dry-run
+```
+
+It knows the files by their audio, whatever they are called, and makes the library's files again, to the byte where the same rip is found: copied, converted or cut from the disc image as before. A track with the same number and length from another rip is used too, and marked to check. `rebuild-report.tsv` says what became of every file, and the script lists the folders the missing ones came from. Run it again when more sources are there; `--only "Artist"` makes a part. It needs Python 3.12, and `flac`, `ffmpeg` and `wavpack` for what is cut or converted. With the same paths, a backup of beets' database fits the new library.
+
+Scans and other big extras are not in the records: they are copied from the sources by name and size.
 
 ## Develop
 
