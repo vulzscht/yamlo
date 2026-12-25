@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -59,11 +60,48 @@ class Records:
         return (self.root / "blobs" / sha[:2] / sha).read_bytes()
 
 
+class Memory:
+    """The keys that took a decode, kept between runs: a source that did not
+    change is not decoded again."""
+
+    def __init__(self, path: Path):
+        self.path, self.keys, self.lock = path, {}, threading.Lock()
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                stamp, _, key = line.rpartition("\t")
+                self.keys[stamp] = key
+        except (OSError, UnicodeError):
+            pass
+
+    def key(self, path: str, read) -> str:
+        st = os.stat(path)
+        stamp = json.dumps([read.__name__, os.path.abspath(path), st.st_size, st.st_mtime_ns])
+        if stamp not in self.keys:
+            self.keys[stamp] = key = read(path)
+            if key:  # what could not be read is tried again
+                self._write(f"{stamp}\t{key}\n")
+        return self.keys[stamp]
+
+    def _write(self, line: str) -> None:
+        with self.lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.path, "a", encoding="utf-8") as fh:
+                    fh.write(line)
+            except OSError:
+                pass  # it is only slower
+
+
+def memory() -> Memory:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return Memory(Path(base) / "yamlo-rebuild.tsv")
+
+
 class Sources:
     """The files of the source folders, each looked into only as far as needed."""
 
     def __init__(self, roots: list[Path], jobs: int):
-        self.jobs, self.audio, self.by_name = jobs, [], defaultdict(list)
+        self.jobs, self.audio, self.by_name, self.memory = jobs, [], defaultdict(list), memory()
         for root in roots:
             for dp, dns, fns in os.walk(root):
                 dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith("."))
@@ -77,11 +115,14 @@ class Sources:
         self.found: dict[str, str] = {}
         self.read: set[str] = set()
 
+    def _key(self, path: str) -> str:
+        return self.memory.key(path, _key) if ext_of(path) in parts.DECODED else _key(path)
+
     def look(self, paths) -> None:
         paths = [p for p in paths if p not in self.read]
         self.read.update(paths)
         with ThreadPoolExecutor(self.jobs) as ex:
-            for p, k in zip(paths, ex.map(_key, paths), strict=True):
+            for p, k in zip(paths, ex.map(self._key, paths), strict=True):
                 if k:
                     self.found.setdefault(k, p)
 
@@ -100,7 +141,7 @@ class Sources:
 
     def _decoded(self, paths: list[str]) -> None:
         with ThreadPoolExecutor(self.jobs) as ex:
-            for p, k in zip(paths, ex.map(_decoded_key, paths), strict=True):
+            for p, k in zip(paths, ex.map(lambda p: self.memory.key(p, _decoded_key), paths), strict=True):
                 if k:
                     self.found.setdefault(k, p)
 

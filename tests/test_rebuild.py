@@ -101,7 +101,8 @@ def tree(root: Path) -> dict[str, tuple[str, int]]:
 def rebuild(s, src: Path, to: Path, *more: str) -> tuple[int, str, dict[str, str]]:
     """Run the script as it lies among the records, with nothing of yamlo to import."""
     p = subprocess.run([sys.executable, "-I", str(s.rebuild_dir / save.SCRIPT), "--from", str(src), "--to", str(to),
-                        *more], capture_output=True, text=True, cwd="/", timeout=300)  # fmt: skip
+                        *more], capture_output=True, text=True, cwd="/", timeout=300,
+                       env={**os.environ, "XDG_CACHE_HOME": str(s.rebuild_dir.parent / "cache")})  # fmt: skip
     assert "Traceback" not in p.stderr, p.stderr
     report = {}
     if (to / "rebuild-report.tsv").exists():
@@ -204,6 +205,9 @@ def test_the_library_comes_back_as_it_was(full, tmp_path):
     assert code == 0, out
     assert tree(to) == before and tree(src) == sources
     assert set(report.values()) == {"as it was", "converted again: as it was", "cut again: as it was"}
+    # what took a decode is known the next time, unless it changed
+    kept = (tmp_path / "cache" / "yamlo-rebuild.tsv").read_text().splitlines()
+    assert len(kept) == len(set(kept)) >= 3 and not any(".flac" in x or ".mp3" in x for x in kept)
     # what is there stays, what is not is made
     (to / "Band" / "Cut" / "02 Cut.flac").unlink()
     (to / "Band" / "Cut MP3" / "03 Cut.mp3").unlink()
