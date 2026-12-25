@@ -23,6 +23,7 @@ artist go into a folder of their own: "Name (2)".
 Title and length say what a track is, not that it is the same master: the
 page shows what matched and the person decides, release by release."""
 
+import glob
 import json
 import os
 import re
@@ -160,8 +161,24 @@ def read(unit: str, root: str, stopping=lambda: False) -> dict:
             "unfinished": unfinished, "unsplit": unsplit}  # fmt: skip
 
 
+VARIOUS = {"various artists", "various", "compilations"}
+
+
+def landed(settings, artist: str) -> tuple[set[str], set[str]]:
+    """Where this artist's imports put files in the library: the files, and
+    the artist folders, which can have other names (an alias, a side project)."""
+    root, files = os.path.abspath(str(settings.library_dir)) + os.sep, set()
+    work = glob.escape(os.path.join(work_dir(settings), artist))
+    for log in glob.glob(os.path.join(work, "beets", "moves.tsv")) + glob.glob(
+            os.path.join(work + " ([0-9]*)", "beets", "moves.tsv")):  # fmt: skip
+        files |= {d for d in lf.read_moves(log).values() if d.startswith(root)}
+    tops = {d[len(root):].split(os.sep)[0] for d in files if d.count(os.sep) > root.count(os.sep)}  # fmt: skip
+    return files, {t for t in tops if t.lower() not in VARIOUS}
+
+
 def in_library(settings, artist: str) -> list[dict]:
-    """The library's tracks by the artist: title, seconds, lossless."""
+    """The library's tracks by the artist, and what the artist's imports
+    brought under other names: title, seconds, lossless, path."""
     path = settings.beets_library
     if not path or not os.path.isfile(path):
         return []
@@ -175,15 +192,23 @@ def in_library(settings, artist: str) -> list[dict]:
         names = conn.execute(" UNION ".join(f"SELECT DISTINCT {c} FROM items WHERE norm({c}) = ?" for c in who),
                              [norm(artist)] * len(who)).fetchall()  # fmt: skip
         names = [r[0] for r in names]
-        if not names:
-            return []
+        root = os.path.abspath(str(settings.library_dir)) if settings.library_dir else ""
+        files, tops = landed(settings, artist) if root else (set(), set())
+
+        def ours(p) -> bool:
+            full = os.path.join(root, os.fsdecode(p or b""))
+            return full in files or full[len(root) + 1 :].split(os.sep)[0] in tops
+
+        conn.create_function("ours", 1, ours, deterministic=True)
         marks = ", ".join("?" * len(names))
         rows = conn.execute("SELECT title, length, path, " + ("format" if "format" in cols else "''")
-                            + " FROM items WHERE " + " OR ".join(f"{c} IN ({marks})" for c in who),
+                            + " FROM items WHERE " + " OR ".join(f"{c} IN ({marks})" for c in who)
+                            + (" OR ours(path)" if files else ""),
                             names * len(who)).fetchall()  # fmt: skip
     finally:
         conn.close()
     return [{"key": title_key(library.text(t) or ""), "seconds": n or 0,
+             "path": os.path.join(root, os.fsdecode(p or b"")),
              "lossless": ext_of(library.text(p) or "") in ("flac", "wv", "ape", "wav", "aiff") or f == "ALAC"}
             for t, n, p, f in rows]  # fmt: skip
 
@@ -237,6 +262,22 @@ class Finder:
         return bool(t["key"]) and t["key"] in self.keys
 
 
+def shelved(settings, artist: str) -> tuple[Finder, int]:
+    """The library as a release to look in, by its files' audio too: an
+    import gives tracks other titles, and many have none."""
+    tracks = in_library(settings, artist)
+
+    def audio(p: str) -> list[dict]:
+        try:
+            return [_audio(p)]
+        except OSError:
+            return []  # not there any more
+
+    with ThreadPoolExecutor(settings.workers) as ex:
+        files = [a for got in ex.map(audio, sorted({t["path"] for t in tracks})) for a in got]
+    return Finder([{"files": files, "tracks": [{**t, "file": t} for t in tracks]}]), len(tracks)
+
+
 def tops(settings, artist: str, also: list[str]) -> list[str]:
     """The folders at the top of the downloads that belong to the artist:
     named after them, sharing a file (name and size) with their folder, or
@@ -286,8 +327,11 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
     stops = still_broken(settings, artist) if old else set()
     good = [{**r, "files": [a for a in r["files"] if a["path"] not in stops],
              "tracks": [t for t in r["tracks"] if t["file"]["path"] not in stops]} for r in old]  # fmt: skip
-    shelf = in_library(settings, artist)
-    lib = Finder([{"files": [], "tracks": [{**t, "file": t} for t in shelf]}])
+    lib, shelf = shelved(settings, artist)
+
+    def held(t: dict) -> set[tuple[int, bool]]:
+        return lib.track(t) | lib.file(t["file"])
+
     in_old, in_new = Finder(good), Finder(new)
     # copies of one album whose titles are written otherwise
     spelt_old, spelt_new = copies.also_there(new, good), copies.also_there(old, new)
@@ -310,7 +354,7 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
             if stopping():
                 raise tasks.Interrupted()
             o = bool(same[t["file"]["path"]] or in_old.track(t) or spelt_old.get((n, i)))
-            li = bool(lib.track(t))
+            li = bool(held(t))
             n_old, n_lib = n_old + o, n_lib + li
             if not o and not li:
                 fresh.append(t["title"])
@@ -326,7 +370,7 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
     lacking = [[] if r["unsplit"] else x for r, x in zip(new, lacking, strict=True)]
     for i in suggest(lacking, [r["tracks"] for r in out_new], {i for i, r in enumerate(out_new) if r["here"]}):
         out_new[i]["adds"] = not out_new[i]["here"] and not out_new[i]["unfinished"]
-    said, take = copies.compare(new, lambda t: bool(lib.track(t)), {i for i, r in enumerate(out_new) if r["here"]},
+    said, take = copies.compare(new, lambda t: bool(held(t)), {i for i, r in enumerate(out_new) if r["here"]},
                                 cache or copies.Cache(), settings.workers, stopping)  # fmt: skip
     for i, r in enumerate(out_new):
         r |= {"copies": said[i], "pick": i in take and not r["here"] and not r["unfinished"]}
@@ -336,15 +380,15 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
         rows = []
         for k, t in enumerate(r["tracks"]):
             hits = same[t["file"]["path"]] | in_new.track(t) | spelt_new.get((n, k), set())
-            shelved = lib.track(t)
+            stored = held(t)
             beside = {(i, ll) for i, ll in twin[t["file"]["path"]] | in_old.track(t) if i != n}
-            better = any(ll for _, ll in hits | shelved | beside) or not t["file"]["lossless"]
-            rows.append([t["title"], sorted({i for i, _ in hits}), bool(shelved), better,
+            better = any(ll for _, ll in hits | stored | beside) or not t["file"]["lossless"]
+            rows.append([t["title"], sorted({i for i, _ in hits}), bool(stored), better,
                          sorted({i for i, _ in beside})])  # fmt: skip
         out_old.append({**_shape(r), "same": sum(bool(v) for v in same.values()), "rows": rows,
                         "broken": sum(a["path"] in stops for a in r["files"]),
                         "whole": r["folder"] == "."})  # fmt: skip
-    return {"tops": names, "new": out_new, "old": out_old, "shelf": len(shelf)}
+    return {"tops": names, "new": out_new, "old": out_old, "shelf": shelf}
 
 
 def suggest(lacking: list[list[tuple[str, float, bool]]], tracks: list[int], here: set[int] = frozenset()) -> list[int]:
