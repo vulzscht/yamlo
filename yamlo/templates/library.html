@@ -125,8 +125,9 @@
       if (p) p.innerHTML = `<a href="/api/v1/tasks/${task}">task ${task}</a>: <span class="${t.state === "done" ? "ok" : end ? "bad" : "muted"}">${esc(t.state)}${end ? "" : "…"}</span>` +
         (t.note ? ` <span class="muted">${esc(t.note)}</span>` : "");
       if (!end) { setTimeout(() => follow(task, id), 2000); return; }
-      say(`task ${task} ${t.state}`, t.state !== "done");
       const back = (t.steps || []).find((x) => x.step === "back");
+      const bare = t.state === "done" && back && back.result.cover === false;
+      say(`task ${task} ${t.state}${bare ? "; no cover found (see Covers, or re-match again)" : ""}`, t.state !== "done");
       if (t.state === "done") setTimeout(() => show((back && back.result.album_after) || id), 1500);
     } catch (e) { setTimeout(() => follow(task, id), 5000); }
   }

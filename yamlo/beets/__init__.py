@@ -10,7 +10,8 @@ The base configuration:
   release is, and the pressings plugin refuses a second copy of one.
 - Covers come only from a cover-named file in the folder or from the Cover
   Art Archive, keyed by the release: never a search by artist and title,
-  which hands back other albums' covers.
+  which hands back other albums' covers. The coverretry plugin asks the
+  archive again when a request fails.
 - Artwork, rip logs and cue sheets travel with the album, into artwork/
   and rip/ (filetote).
 
@@ -35,8 +36,8 @@ import yaml
 
 PLUGIN_DIR = str(Path(__file__).resolve().parent.parent / "beetsplug")
 
-PLUGINS = ["musicbrainz", "chroma", "fetchart", "embedart", "replaygain", "inline", "pressings", "movelog",
-           "filetote", "keepextras"]  # fmt: skip
+PLUGINS = ["musicbrainz", "chroma", "fetchart", "coverretry", "embedart", "replaygain", "inline", "pressings",
+           "movelog", "filetote", "keepextras"]  # fmt: skip
 
 EXTRAS = (".jpg .jpeg .png .gif .bmp .tif .tiff .webp .pdf .log .cue .JPG .JPEG .PNG .GIF .BMP .TIF .TIFF "
           ".WEBP .PDF .LOG .CUE .Jpg .Log .Cue")  # fmt: skip

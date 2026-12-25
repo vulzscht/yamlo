@@ -32,7 +32,7 @@ logs). Steps, each committed before the next:
           kept beside it as "<name> (before the re-match)", a top-level image
           in artwork/. The hidden folder and the old album folder go once
           empty; beets' artpath follows the cover. An event records the
-          result. An import beets did not take, or a check with problems,
+          result, and whether the album has a cover now. An import beets did not take, or a check with problems,
           stops the task here, the extras back in place.
 
 A Discogs release (a link, "discogs:<id>" or "[r<id>]"; beets here has no
@@ -618,6 +618,8 @@ def step_back(run: tasks.Run) -> dict:
             out["artpath"] = new_art if r.returncode == 0 else ""
             if r.returncode != 0:
                 out["problems"].append(f"artpath not set: beet modify exited {r.returncode}")
+    art = (read_album(beets, after["album_after"]) or {}).get("artpath") if after.get("album_after") is not None else ""
+    out["cover"] = bool(art and os.path.isfile(art))
     found = nested(target)
     if found:
         out["problems"].append(f"nested extras: {found[:5]}")

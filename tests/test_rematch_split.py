@@ -385,7 +385,7 @@ def test_a_rematch_in_place_keeps_extras_flat_and_audio_unchanged(tmp_path, offl
                                     (tid,)).fetchone()["result"])  # fmt: skip
     new = str(tmp_path / "library" / "Tone Maker" / "Album (Remaster)")
     assert (res["status"], res["tracks"], res["moved"], res["extras"], res["problems"]) == ("rematched", 3, 3, 5, [])
-    assert res["folder_after"] == new and res["folder_before"] == folder
+    assert res["folder_after"] == new and res["folder_before"] == folder and res["cover"] is True
     # the extras under the new folder, flat: rip/rip flattened, nothing nested
     assert tree(new) == ["01 One.flac", "02 Two (Remix).flac", "03 Three.flac", "artwork/Scans/back.jpg",
                          "cover.jpg", "info.nfo", "rip/old.log", "rip/rip.log"]  # fmt: skip
@@ -412,6 +412,14 @@ def test_a_rematch_in_place_keeps_extras_flat_and_audio_unchanged(tmp_path, offl
                                     (tid,)).fetchone()["result"])  # fmt: skip
     assert (res["status"], res["folder_after"]) == ("rematched", new) and hashes(new) == before
     assert b.run(["ls", "-f", "$title", f"album_id:{res['album_after']}", "track:1"]).stdout.strip() == "One"
+    # with its cover gone, the result says that it has none
+    os.rename(os.path.join(new, "cover.jpg"), tmp_path / "cover.jpg")
+    tid = rematch.queue(w.conn, res["album_after"], REL, who="alice", plugins=OFFLINE)
+    assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ? AND step = 'back'",
+                                    (tid,)).fetchone()["result"])  # fmt: skip
+    assert (res["status"], res["cover"]) == ("rematched", False)
+    os.rename(tmp_path / "cover.jpg", os.path.join(new, "cover.jpg"))
     # a release beets does not find: not taken, the task stops, the extras stay where they were
     tid = rematch.queue(w.conn, res["album_after"], UNKNOWN, who="alice", plugins=OFFLINE)
     assert w.run_once() == "stopped"
