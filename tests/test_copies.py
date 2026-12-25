@@ -12,7 +12,7 @@ from yamlo import bring, copies, db, sound, tasks
 SONGS = [("Alpha", 200), ("Beta", 240), ("Gamma", 310), ("Delta", 150), ("Epsilon", 420)]
 
 
-def release(folder, *songs, image=False, lossless=True, master=None, dr=12.0, unfinished=False):
+def release(folder, *songs, image=False, lossless=True, master=None, dr=12.0, unfinished=False, unsplit=False):
     """A release as bring.read gives it. A folder in a title: "CD2/Song"."""
     tracks, at = [], 0
     for title, seconds in songs:
@@ -23,7 +23,7 @@ def release(folder, *songs, image=False, lossless=True, master=None, dr=12.0, un
         tracks.append({"title": name, "key": bring.title_key(name), "seconds": seconds, "file": f,
                        "at": at if image else 0.0})  # fmt: skip
         at += seconds
-    return {"folder": folder, "tracks": tracks, "unfinished": unfinished}
+    return {"folder": folder, "tracks": tracks, "unfinished": unfinished, "unsplit": unsplit}
 
 
 def compared(monkeypatch, *releases, library=(), here=(), cache=None):
@@ -70,6 +70,22 @@ def test_what_goes_before_range(monkeypatch):
     assert compared(monkeypatch, release("d", *SONGS), more)[1] == [1]
     # one that cannot be measured is still a copy; an unfinished one is not taken
     assert compared(monkeypatch, release("d", *SONGS, dr=None), release("e", *SONGS, unfinished=True))[1] == [0]
+
+
+def test_an_image_the_import_cannot_split_is_never_taken(monkeypatch):
+    dsd = release("DSD", *SONGS, ("Bonus", 99), image=True, dr=14, unsplit=True)
+    said, taken, _ = compared(monkeypatch, dsd, release("CD", *SONGS, dr=9))
+    assert taken == [1] and (said[0][0]["than"], said[1][0]["than"]) == (1, 1)
+    assert compared(monkeypatch, dsd, release("MP3", *SONGS, dr=9, lossless=False))[1] == [1]
+    assert compared(monkeypatch, dsd)[1] == []  # the only copy either
+    assert compared(monkeypatch, dsd, release("CD", *SONGS, dr=9), here=[0])[1] == [1]
+
+
+def test_what_a_folder_name_says_of_vinyl():
+    for name in ("Album [LP 24-192]", "Album 2LP Reissue", "Artist (4LP)", "Album 3xLP", "12inch vinyl rip"):
+        assert copies.VINYL.search(name), name
+    for name in ("Album (Mini LP)", "Album (mini-LP)", "Album", "Help", "ABCLP30"):
+        assert not copies.VINYL.search(name), name
 
 
 def test_a_set_with_a_disc_of_its_own_comes_in_too(monkeypatch):

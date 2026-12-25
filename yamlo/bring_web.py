@@ -58,6 +58,8 @@ def _albums(new: list[dict]) -> list[dict]:
 def _said(new: list[dict], i: int) -> dict:
     """In words, how a release differs from the copies that are ticked."""
     ranges, lines, more = [], [], []
+    if new[i].get("unsplit"):
+        lines.append(("warn", "a disc image the import cannot split: it would stop there", ""))
     for c in new[i].get("copies", []):
         if c["range"] is not None:
             ranges.append(c["range"])
@@ -163,7 +165,8 @@ def register(app: FastAPI, settings, status, who) -> None:
         """One artist's comparison. `new`: releases of the downloads, `fresh`
         the titles neither the old folder nor the library has, `adds` whether
         that makes it worth having beside the old folder, `pick` the one copy
-        of each album to take, `copies` its discs against the copies in other
+        of each album to take, `unsplit` whether it has a disc image the import
+        cannot split (never picked), `copies` its discs against the copies in other
         releases: dynamic range in dB, whether `than` (a number in `new`) is
         the same master, seconds missing, titles only this one has. `old`: the
         artist's own releases, a row per track: title, the numbers of the
