@@ -686,6 +686,36 @@ def test_thumbnails_are_cached_and_big_decodes_wait_their_turn(tmp_path, monkeyp
         pass
 
 
+def test_a_jpeg_without_its_end_mark_shows_and_can_be_the_cover(tmp_path, monkeypatch):
+    from yamlo import covers_web, join, thumbs
+
+    monkeypatch.setattr(covers_web.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    whole = tmp_path / "whole.jpg"
+    Image.effect_noise((900, 900), 60).convert("RGB").save(whole, "JPEG", quality=90)
+    data = whole.read_bytes()
+    assert data.endswith(b"\xff\xd9") and thumbs.mended(data) is data and thumbs.source(str(whole)) == str(whole)
+    cut = data[:-2] + b"\xff\x00"
+    (tmp_path / "scan.jpg").write_bytes(cut)
+    with pytest.raises(OSError):  # Pillow refuses it: when it no longer does, `mended` can go
+        Image.open(io.BytesIO(cut)).load()
+    # the preview, from the file and from bytes (a cover inside an audio file), and a part of a join
+    want = Image.open(io.BytesIO(covers_web.thumb(str(whole), 900, None)))
+    for given in (str(tmp_path / "scan.jpg"), cut):
+        got = Image.open(io.BytesIO(covers_web.thumb(given, 900, None)))
+        assert got.size == (900, 900) and got.getpixel((5, 5)) == want.getpixel((5, 5))
+    assert join.load(str(tmp_path / "scan.jpg"), 0.5, "RGB").size == (450, 450)
+    # chosen as the cover: the same picture with its end mark, not encoded again
+    cover = covers.new_image(None, str(tmp_path), {"kind": "local", "path": "scan.jpg"})
+    assert cover == cut + b"\xff\xd9"
+    Image.open(io.BytesIO(cover)).load()
+    # a download that broke off is still refused, and so is what is no image
+    with pytest.raises(tasks.Stopped):
+        covers.prepare(data[: len(data) // 2])
+    assert thumbs.mended(b"not an image") == b"not an image"
+    (tmp_path / "empty.jpg").write_bytes(b"")
+    assert thumbs.source(str(tmp_path / "empty.jpg")) == str(tmp_path / "empty.jpg")
+
+
 def test_a_big_png_renders_in_a_capped_child_and_too_big_says_so(tmp_path, monkeypatch):
     from yamlo import covers_web, thumbs
 

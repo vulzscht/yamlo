@@ -22,6 +22,9 @@ CHILD_BYTES = 768 << 20  # the child's address space
 CHILD_TIMEOUT = 120
 
 
+JPEG_START, JPEG_END = b"\xff\xd8", b"\xff\xd9"
+
+
 class TooBig(Exception):
     """The image does not fit in the child's memory cap."""
 
@@ -32,12 +35,32 @@ def crop_box(width: int, height: int, side: str = "left") -> tuple[int, int, int
     return box(width, height, side)
 
 
+def mended(data: bytes) -> bytes:
+    """A JPEG that does not end with its end mark gets one; anything else is
+    returned as it is. A scan cut short by its last bytes shows in a browser,
+    but Pillow refuses it whole. A decoder stops at the first end mark, so
+    one more changes nothing in a JPEG that has its own."""
+    return data + JPEG_END if data[:2] == JPEG_START and data[-2:] != JPEG_END else data
+
+
+def source(path: str):
+    """What Pillow opens for the image at `path`: the path, or its mended bytes."""
+    with open(path, "rb") as fh:
+        if fh.read(2) != JPEG_START:
+            return path
+        fh.seek(-2, io.SEEK_END)
+        if fh.read(2) == JPEG_END:
+            return path
+        fh.seek(0)
+        return io.BytesIO(mended(fh.read()))
+
+
 def render(path_or_data, size: int | None, side: str | None, turn: int = 0) -> bytes:
     from PIL import Image, ImageOps
 
     from .covers import turned
 
-    src = io.BytesIO(path_or_data) if isinstance(path_or_data, bytes) else path_or_data
+    src = io.BytesIO(mended(path_or_data)) if isinstance(path_or_data, bytes) else source(path_or_data)
     with Image.open(src) as im:
         want = (size or 1200) * 2
         im.draft("RGB", (want, want))

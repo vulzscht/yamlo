@@ -90,6 +90,7 @@ from . import cover_lookup, db, library, tasks, write
 from .net import COVERARTARCHIVE, NetError
 from .review import UUID, Refused
 from .text import AUDIO_EXTS, COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
+from .thumbs import mended
 
 log = logging.getLogger("yamlo.covers")
 
@@ -999,7 +1000,7 @@ def new_image(settings, folder: str, choice: dict, source: str = "") -> bytes | 
         return None
     if kind in ("local", "crop", "shrink"):
         with open(at(folder, source, choice["path"]), "rb") as fh:
-            data = fh.read()
+            data = mended(fh.read())  # what the page showed; a download cut short is still refused
         if kind == "shrink":
             out = prepare(data)
             if len(out) > MAX_BYTES:
@@ -1013,7 +1014,7 @@ def new_image(settings, folder: str, choice: dict, source: str = "") -> bytes | 
         data = embedded_front(p) if p else None
         if not data:
             raise tasks.Stopped("the album's file carries no cover any more: scan again")
-        return prepare(data)
+        return prepare(mended(data))
     if kind == "join":
         from . import join  # numpy: loaded only when a join is asked for
 
