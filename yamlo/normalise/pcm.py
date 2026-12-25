@@ -11,6 +11,8 @@ from mutagen.flac import FLAC
 from ..audio import wv_image
 from ..text import alac_empty_tail, ext_of
 
+DEPTHS = (16, 24, 32)  # bits a source may have
+
 
 def run(cmd: list[str], timeout: int = 3600) -> tuple[int, bytes, str]:
     try:
@@ -49,6 +51,19 @@ def probe(path: str) -> tuple[int, int, int]:
     return int(s["sample_rate"]), int(s["channels"]), bits
 
 
+def can_split(path: str) -> bool:
+    """Whether a disc image is in a format do_split takes. DSD, floating point
+    and most lossy formats are not; an MP3 is cut without decoding."""
+    if ext_of(path) == "mp3" or wv_image(path):
+        return True
+    try:
+        return probe(path)[2] in DEPTHS
+    except OSError:  # no ffprobe here to ask
+        return True
+    except (RuntimeError, ValueError, LookupError):
+        return False
+
+
 def md5_range(path: str, start: int, end: int) -> str:
     h = hashlib.md5()
     with open(path, "rb") as fh:
@@ -76,7 +91,7 @@ def decode_raw(src: str, dst: str) -> tuple[int, int, int, int, str]:
             raise RuntimeError(f"wvunpack: {os.path.getsize(dst)} bytes for {image.frames} samples")
     else:
         rate, ch, bits = probe(src)
-        if bits not in (16, 24, 32):
+        if bits not in DEPTHS:
             raise RuntimeError(f"{bits}-bit source: not handled")
         fmt = f"s{bits}le"
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-xerror", "-i", src,

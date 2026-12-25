@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import struct
 import wave
 from dataclasses import replace
 
@@ -15,6 +16,7 @@ from test_beets import OFFLINE, make_torrent
 from test_pipeline import NoNet, needs_tools, settings_for
 
 from yamlo import audio, bring, db, deletes, fixtures, links, tasks
+from yamlo.normalise.pcm import can_split, decode_raw
 from yamlo.pipeline import Options, run_artist
 from yamlo.web import create_app
 from yamlo.worker import Worker
@@ -159,6 +161,45 @@ def test_one_copy_of_each_album_is_ticked(s):
     page = app.get("/downloads/Band").text
     assert "2 copies of one album" in page and "One copy only" in page and "Bonus &lt;b" in page
     assert page.count('data-bring="') == 3
+
+
+def dsf(path, seconds, rate=64000):
+    """A stereo DSF of silence: 1-bit audio."""
+    n = -(-seconds * rate // 8 // 4096) * 4096 * 2
+    head = struct.pack("<4sQQQ", b"DSD ", 28, 92 + n, 0)
+    fmt = struct.pack("<4sQ6IQII", b"fmt ", 52, 1, 0, 2, 2, rate, 1, seconds * rate, 4096, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(head + fmt + struct.pack("<4sQ", b"data", 12 + n) + b"\x69" * n)
+    return path
+
+
+@needs_tools
+def test_a_dsd_image_is_not_ticked_and_says_why(s):
+    down = s.downloads_dir / "Band"
+    cue, at = 'FILE "disc.wav" WAVE\n', 0
+    for n, t in enumerate(("Alpha", "Beta", "Gamma")):
+        tune(down / "Album" / f"{t}.wav", 30 + 9 * n, n + 2)
+        dsf(down / "Tracks" / f"{t[::-1]}.dsf", 30 + 9 * n)
+        cue += f'  TRACK 0{n + 1} AUDIO\n    TITLE "{t}"\n    INDEX 01 {at // 60:02d}:{at % 60:02d}:00\n'
+        at += 30 + 9 * n
+    image = dsf(down / "Album 2LP" / "disc.dsf", at)
+    (down / "Album 2LP" / "disc.cue").write_text(cue)
+    (down / "Album 2LP" / "Extra.txt").write_text("x")
+    app, r = compared(s)
+    new = {x["folder"].split("/")[1]: x for x in r["result"]["new"]}
+    # separate DSD tracks are left as they are by the import: ticked as ever
+    assert {f: (x["tracks"], x["unsplit"], x["pick"]) for f, x in new.items()} == {
+        "Album": (3, False, True), "Album 2LP": (3, True, False), "Tracks": (3, False, True)}  # fmt: skip
+    assert new["Album 2LP"]["adds"] is False and new["Album 2LP"]["copies"][0]["copies"] == 2
+    assert app.get("/downloads/Band").text.count("a disc image the import cannot split") == 1
+    # ticked by hand it still comes in; the split itself says no
+    assert not can_split(str(image))
+    with pytest.raises(RuntimeError, match="8-bit source"):
+        decode_raw(str(image), str(s.work_dir / "raw"))
+    with wave.open(str(s.work_dir / "cd.wav"), "wb") as w:
+        w.setparams((2, 2, 44100, 0, "NONE", ""))
+        w.writeframes(bytes(4 * 44100))
+    assert can_split(str(s.work_dir / "cd.wav"))
 
 
 def test_the_library_counts_too(s, tmp_path):

@@ -11,7 +11,8 @@ same songs differs more than that.
 Of the copies one is taken: lossless before lossy, a CD before a vinyl rip,
 whole tracks before shortened ones, then the one with the most dynamic range,
 and among equals the one with more tracks, then the one that brings the least
-else along. An album the library has needs none."""
+else along. An album the library has needs none. A release with a disc image
+the import cannot split (`unsplit`) is never taken: it would stop the import."""
 
 import difflib
 import hashlib
@@ -32,7 +33,7 @@ LONGEST = 600  # seconds of one
 ALIKE = 0.5  # dB of range that decide nothing between copies
 BETTER = 1.0  # dB more are worth a second copy, where one comes in anyway
 SHORT = 0.985  # of the usual length: less is a shortened copy
-VINYL = re.compile(r"vinyl|(?<!mini)(?<!mini[ -])\blp\b", re.I)
+VINYL = re.compile(r"vinyl|(?<!mini)(?<!mini[ -])\b(?:\d+x?)?lp\b", re.I)
 
 
 def discs(releases: list[dict]) -> list[dict]:
@@ -293,8 +294,9 @@ def compare(releases: list[dict], shelved, here: set[int], cache: Cache, workers
                   "vinyl": bool(VINYL.search(releases[d["release"]]["folder"]))}  # fmt: skip
         shelf = any(sum(map(shelved, d["list"])) >= MOST * len(d["list"]) for d in group)
         groups.append({"discs": group, "shelf": shelf, "extra": max(len(d["list"]) for d in group) < 3})
-    taken = set(here)
-    able = {i for i, r in enumerate(releases) if not r["unfinished"]} | taken
+    stuck = {i for i, r in enumerate(releases) if r["unsplit"]}
+    taken = set(here) - stuck
+    able = {i for i, r in enumerate(releases) if not r["unfinished"]} - stuck | taken
 
     def of(g: dict) -> set[int]:
         return {d["release"] for d in g["discs"]}

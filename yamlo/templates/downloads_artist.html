@@ -42,7 +42,7 @@
     {% if a.aside and a.status in ("imported", "parked", "freed") %}<button id="plan">plan the delete of what was set aside</button>{% endif %} <span id="msg" class="muted"></span></div>
   {{ how([
   "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked is one copy of each album the library lacks. Or tick only what neither the old folder nor the library has.",
-  "Copies of one album stand together. Lossless goes before lossy, a CD before a vinyl rip, whole tracks before shorter ones; then the copy with the most dynamic range, then the one with more tracks.",
+  "Copies of one album stand together. Lossless goes before lossy, a CD before a vinyl rip, whole tracks before shorter ones; then the copy with the most dynamic range, then the one with more tracks. A disc image the import cannot split (DSD, say) is never ticked, since the import would stop at it.",
   "<b>drop</b> sets an old release aside, so the import takes the new one only. Its line says which tracks would be lost, counting what is ticked, the library, and the old releases that stay.",
   "Run the artist on <a href='/queue'>Queue</a> and look at the result.",
   "Then <b>plan the delete</b> of what was set aside; you read the list and run it on <a href='/deletes'>Deletes</a>. Until then <b>put back</b> undoes it."],

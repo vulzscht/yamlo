@@ -41,6 +41,7 @@ from .audio import flac_short, wv_image
 from .beetsplug.keepextras import read_torrent
 from .decode import codec_of
 from .normalise.cue import choose_cue
+from .normalise.pcm import can_split
 from .normalise.plan import Facts, find_images
 from .pipeline import Locked, lock, lock_holder, work_dir
 from .play import FRAMES, _starts
@@ -123,7 +124,7 @@ def _audio(path: str) -> dict:
 
 def read(unit: str, root: str, stopping=lambda: False) -> dict:
     """A release: its files and its tracks, those inside a disc image too."""
-    files, tracks, unfinished = [], [], False
+    files, tracks, unfinished, unsplit = [], [], False, False
     nbytes = 0
     for dp, dns, fns in os.walk(unit):
         dns[:] = _dirs(dns)
@@ -139,6 +140,7 @@ def read(unit: str, root: str, stopping=lambda: False) -> dict:
             here = {os.path.basename(a["path"]): a for a in ex.map(_audio, [os.path.join(dp, n) for n in names])}
         facts = {n: Facts(codec=a["codec"], duration=a["seconds"], cuesheet=a["cue"]) for n, a in here.items()}
         images = find_images(dp, sorted(fns), names, facts)
+        unsplit |= not all(can_split(os.path.join(dp, n)) for n in images)
         for n, a in sorted(here.items()):
             files.append(a)
             try:
@@ -155,7 +157,7 @@ def read(unit: str, root: str, stopping=lambda: False) -> dict:
     for t in tracks:
         t["key"] = title_key(t["title"])
     return {"folder": os.path.relpath(unit, root), "files": files, "tracks": tracks, "bytes": nbytes,
-            "unfinished": unfinished}  # fmt: skip
+            "unfinished": unfinished, "unsplit": unsplit}  # fmt: skip
 
 
 def in_library(settings, artist: str) -> list[dict]:
@@ -320,6 +322,8 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
             "fresh": fresh, "other_length": other, "mends": mends,
             "adds": False, "here": bool(r["files"]) and all(a["ino"] in there for a in r["files"]),
         })  # fmt: skip
+    # an image the import cannot split would stop it: such a release adds nothing
+    lacking = [[] if r["unsplit"] else x for r, x in zip(new, lacking, strict=True)]
     for i in suggest(lacking, [r["tracks"] for r in out_new], {i for i, r in enumerate(out_new) if r["here"]}):
         out_new[i]["adds"] = not out_new[i]["here"] and not out_new[i]["unfinished"]
     said, take = copies.compare(new, lambda t: bool(lib.track(t)), {i for i, r in enumerate(out_new) if r["here"]},
@@ -362,7 +366,8 @@ def suggest(lacking: list[list[tuple[str, float, bool]]], tracks: list[int], her
 def _shape(r: dict) -> dict:
     codecs = Counter(a["codec"] for a in r["files"])
     return {"folder": r["folder"], "audio": len(r["files"]), "tracks": len(r["tracks"]), "bytes": r["bytes"],
-            "codecs": ", ".join(c for c, _ in codecs.most_common()), "unfinished": r["unfinished"]}  # fmt: skip
+            "codecs": ", ".join(c for c, _ in codecs.most_common()), "unfinished": r["unfinished"],
+            "unsplit": r["unsplit"]}  # fmt: skip
 
 
 def summary(result: dict) -> dict:
