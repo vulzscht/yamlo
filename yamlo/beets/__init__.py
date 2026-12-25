@@ -13,7 +13,7 @@ The base configuration:
   which hands back other albums' covers. The coverretry plugin asks the
   archive again when a request fails.
 - Artwork, rip logs and cue sheets travel with the album, into artwork/
-  and rip/ (filetote).
+  and rip/ (filetote), from the album's own folders only (ownextras).
 
 Overlays (`beet -c <overlay>`):
   move        move instead of copy (a collection's own folders)
@@ -37,7 +37,7 @@ import yaml
 PLUGIN_DIR = str(Path(__file__).resolve().parent.parent / "beetsplug")
 
 PLUGINS = ["musicbrainz", "chroma", "fetchart", "coverretry", "embedart", "replaygain", "inline", "pressings",
-           "movelog", "filetote", "keepextras"]  # fmt: skip
+           "movelog", "filetote", "ownextras", "keepextras"]  # fmt: skip
 
 EXTRAS = (".jpg .jpeg .png .gif .bmp .tif .tiff .webp .pdf .log .cue .JPG .JPEG .PNG .GIF .BMP .TIF .TIFF "
           ".WEBP .PDF .LOG .CUE .Jpg .Log .Cue")  # fmt: skip

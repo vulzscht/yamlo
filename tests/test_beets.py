@@ -15,7 +15,7 @@ from yamlo.beetsplug import keepextras, pressings
 
 TOOLS = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "flac", "beet"))
 needs_tools = pytest.mark.skipif(not TOOLS, reason="needs ffmpeg, flac and beet (the image has them)")
-OFFLINE = ["inline", "pressings", "movelog", "filetote", "keepextras"]
+OFFLINE = ["inline", "pressings", "movelog", "filetote", "ownextras", "keepextras"]
 
 
 # --- the plugins' pure parts ---------------------------------------------------
