@@ -1113,3 +1113,71 @@ def test_a_cover_only_embedded_in_the_files_is_offered_and_written_out(tmp_path)
     d = json.loads(r["decision"])
     assert d["choice"] == {"kind": "embedded", "file": "01 t.flac"} and d["result"]["embedded"] == 0
     assert not client.get("/api/v1/covers/9").json()["current"].get("embedded")
+
+
+# --- the page follows the library -----------------------------------------------------------------
+
+
+def test_new_changed_and_removed_albums_follow_any_task(library, tmp_path):
+    s, lib = library
+    s = dataclasses.replace(s, library_dir=lib)
+    w = Worker(s, name="w")
+    tasks.kind("nothing", [("one", lambda run: {})])
+    # before the first scan nothing is queued: that is a person's to start
+    tasks.enqueue(w.conn, "nothing")
+    assert w.run_once() == "done" and w.run_once() is None
+    scan(s)
+    before = {r["album_id"]: r["version"] for r in w.conn.execute("SELECT album_id, version FROM covers")}
+    tasks.enqueue(w.conn, "nothing")
+    assert w.run_once() == "done" and w.run_once() is None  # the library is as the page has it
+    # an import, a re-match (another folder and cover) and a delete
+    img(lib / "Seven" / "artwork" / "front.png", 600, 600)
+    img(lib / "Two (new)" / "cover.jpg", 640, 640, (9, 9, 9))
+    conn = sqlite3.connect(s.beets_library)
+    conn.execute("INSERT INTO albums (id, album) VALUES (70, 'Seven')")
+    for p in dummy_items(lib / "Seven"):
+        conn.execute("INSERT INTO items (album_id, path) VALUES (70, ?)", (os.fsencode(str(p)),))
+    conn.execute("UPDATE albums SET artpath = ? WHERE id = 2", (os.fsencode(str(lib / "Two (new)" / "cover.jpg")),))
+    conn.execute("DELETE FROM items WHERE album_id IN (2, 6)")
+    for p in dummy_items(lib / "Two (new)"):
+        conn.execute("INSERT INTO items (album_id, path) VALUES (2, ?)", (os.fsencode(str(p)),))
+    conn.execute("DELETE FROM albums WHERE id = 6")
+    conn.commit()
+    conn.close()
+    tid = tasks.enqueue(w.conn, "nothing")
+    assert w.run_once() == "done"
+    t = w.conn.execute("SELECT kind, who FROM tasks WHERE state = 'queued'").fetchall()
+    assert [tuple(x) for x in t] == [(covers.NEW, f"after:{tid}")]
+    assert w.run_once() == "done"
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE step = 'new'").fetchone()["result"])
+    assert res == {"albums": 2, "odd": 1, "gone": 1}
+    r = rows(w.conn)
+    assert set(r[70]["problems"]) == {"no-cover"} and r[70]["state"] == "odd"
+    assert "artwork/front.png" in [c.get("path") for c in r[70]["candidates"]]
+    assert r[2]["problems"] == {} and r[2]["state"] == "ok" and r[6]["state"] == "gone"
+    # the others were not looked at again, and nothing more is queued
+    after = {x["album_id"]: x["version"] for x in w.conn.execute("SELECT album_id, version FROM covers")}
+    assert {i: after[i] for i in (1, 3, 4, 5)} == {i: before[i] for i in (1, 3, 4, 5)}
+    assert w.run_once() is None
+    tasks.enqueue(w.conn, "nothing")
+    assert w.run_once() == "done" and w.run_once() is None
+    page = TestClient(create_app(s)).get("/covers", params={"q": "seven"}).text
+    assert "Seven" in page and "Nothing here" not in page
+
+
+def test_a_covers_new_that_failed_is_not_queued_after_every_task(library, monkeypatch):
+    s, lib = library
+    s = dataclasses.replace(s, library_dir=lib)
+    w = scan(s)
+    conn = sqlite3.connect(s.beets_library)
+    conn.execute("DELETE FROM albums WHERE id = 6")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(covers, "drop_gone", lambda *a: 1 / 0)
+    # a music share that is not mounted: nothing is queued, no row is lost
+    assert covers.queue_new(w.conn, dataclasses.replace(s, library_dir=lib / "away")) is None
+    assert covers.queue_new(w.conn, s) and covers.queue_new(w.conn, s) is None  # one at a time
+    assert w.run_once() == "failed"
+    assert covers.queue_new(w.conn, s) is None
+    w.conn.execute("UPDATE tasks SET updated = '2000-01-01T00:00:00+00:00'")
+    assert covers.queue_new(w.conn, s)

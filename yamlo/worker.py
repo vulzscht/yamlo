@@ -13,6 +13,8 @@
 - Schedules (table `schedules`) queue their task when its time comes. The
   built-in ones are seeded at the worker's start (`ensure_schedules`),
   switched on or off by the deployment's settings.
+- After a task that left albums the Covers page does not have, a
+  covers-new task is queued.
 """
 
 import json
@@ -30,7 +32,7 @@ from . import (
     bring,  # noqa: F401  (registers the compare, bring and put-back kinds and the replaced delete kind)
     cards,
     cleanup,  # noqa: F401  (registers the cleanup kind and the clean-up delete kind)
-    covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
+    covers,
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
     doubles,  # noqa: F401  (registers doubles-plan and the doubles delete kinds)
@@ -228,7 +230,18 @@ class Worker:
             task = self.claim()
         if task is None:
             return None
-        return self.run_task(task)
+        outcome = self.run_task(task)
+        if outcome != "interrupted" and task["kind"] != covers.NEW:
+            self.new_covers(task["id"])
+        return outcome
+
+    def new_covers(self, task_id: int) -> None:
+        """The Covers page follows the library: what the task changed is
+        looked at next. Never a reason for the worker to stop."""
+        try:
+            covers.queue_new(self.conn, self.settings, who=f"after:{task_id}")
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %d: covers-new not queued: %s", task_id, type(e).__name__)
 
     def run_forever(self) -> None:
         signal.signal(signal.SIGTERM, lambda *_: self.stop.set())
