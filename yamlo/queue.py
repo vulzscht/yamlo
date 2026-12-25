@@ -2,14 +2,16 @@
 what stopped and why, the free space above the floor, and the loop switch.
 The page and `/api/v1/queue` show the same dict."""
 
+import contextlib
 import csv
 import glob
 import json
 import os
 import re
+import sqlite3
 from collections import Counter
 
-from . import tasks
+from . import library, tasks
 
 LOG_TAIL_BYTES = 6000
 # the tagger colours its output; the page shows plain text
@@ -74,6 +76,31 @@ def _task(r) -> dict:
     return d
 
 
+def name_targets(open_tasks: list[dict], settings) -> None:
+    """`about` on each task: what it works on, in words. The artist, the
+    album's name from beets, or the last part of a folder; "" for a task
+    about the whole library."""
+    path = library.db_path(settings)
+    beets = library.connect_ro(path) if path is not None and path.is_file() else None
+    try:
+        for t in open_tasks:
+            a = t["args"]
+            album = a.get("album_id") or a.get("album")
+            t["about"] = str(a.get("artist") or "")
+            if isinstance(album, int):
+                row = None
+                if beets is not None:
+                    with contextlib.suppress(sqlite3.Error):  # beets is writing: the number does
+                        row = beets.execute("SELECT albumartist, album FROM albums WHERE id = ?", (album,)).fetchone()
+                t["about"] = f"{row[0]} – {row[1]}" if row else f"album {album}"
+            elif not t["about"]:
+                folder = a.get("folder") or a.get("source") or a.get("target")
+                t["about"] = os.path.basename(folder.rstrip("/")) if isinstance(folder, str) else ""
+    finally:
+        if beets is not None:
+            beets.close()
+
+
 def data(conn, settings) -> dict:
     rows = list(conn.execute("SELECT * FROM artists"))
     counts = Counter(r["status"].split(":")[0] for r in rows)
@@ -86,11 +113,11 @@ def data(conn, settings) -> dict:
                   key=lambda r: r["updated"], reverse=True)  # fmt: skip
     open_sql = "SELECT * FROM tasks WHERE state IN ('queued', 'running') ORDER BY id"
     open_tasks = [_task(t) for t in conn.execute(open_sql)]
-    running = []
-    for t in open_tasks:
-        if t["state"] == "running" and t["kind"] == "artist":
-            t["log"] = log_tail(settings, t["args"].get("artist", ""), bool(t["args"].get("plan")))
-            running.append(t)
+    name_targets(open_tasks, settings)
+    running = [t for t in open_tasks if t["state"] == "running"]
+    for t in running:  # only an artist's run keeps a log of its own
+        artist = t["args"].get("artist", "") if t["kind"] == "artist" else ""
+        t["log"] = log_tail(settings, artist, bool(t["args"].get("plan"))) if artist else ""
     stopped_out = []
     for r in stopped:
         a = _artist(r)
@@ -113,6 +140,7 @@ def data(conn, settings) -> dict:
         "space": space(settings),
         "running": running,
         "open_tasks": open_tasks,
+        "waiting": [t for t in open_tasks if t["state"] == "queued"],
         "stopped": stopped_out,
         "queued": [_artist(r) for r in queued[:SHOW]],
         "queued_more": max(0, len(queued) - SHOW),

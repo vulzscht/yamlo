@@ -2,6 +2,8 @@
 and requests from another site refused."""
 
 import json
+import sqlite3
+from dataclasses import replace
 
 from fastapi.testclient import TestClient
 from test_pipeline import settings_for
@@ -95,6 +97,33 @@ def test_stop_and_loop(tmp_path):
     assert tasks.setting(conn, "loop") == "on"
     ev = conn.execute("SELECT who, kind FROM events WHERE kind = 'setting'").fetchone()
     assert (ev["who"], ev["kind"]) == ("alice", "setting")
+
+
+def test_any_running_task_shows_as_running(tmp_path):
+    s, conn, client = setup(tmp_path)
+    lib = tmp_path / "library.db"
+    beets = sqlite3.connect(lib)
+    beets.execute("CREATE TABLE albums (id INTEGER PRIMARY KEY, albumartist TEXT, album TEXT)")
+    beets.execute("INSERT INTO albums VALUES (7, 'Somebody', 'First <Album>')")
+    beets.commit()
+    client = TestClient(create_app(replace(s, beets_library=lib)))
+    runs = tasks.enqueue(conn, "rematch", {"album": 7, "release": "x"}, who="alice")
+    for kind, args in (("cover-apply", {"album_id": 8}), ("artist", {"artist": "Small"}), ("covers-scan", {}),
+                       ("put-back", {"folder": "/x/Some Folder/"})):  # fmt: skip
+        tasks.enqueue(conn, kind, args)
+    # between two tasks nothing runs, and the page says the next one is about to
+    page = client.get("/queue", headers=ME).text
+    assert "Nothing runs. The next one starts" in page and "location.reload(), 15000" in page
+    conn.execute("UPDATE tasks SET state = 'running', step = 'import' WHERE id = ?", (runs,))
+    q = client.get("/api/v1/queue").json()
+    assert [(t["kind"], t["about"], t["log"]) for t in q["running"]] == [("rematch", "Somebody – First <Album>", "")]
+    assert [(t["kind"], t["about"]) for t in q["waiting"]] == [
+        ("cover-apply", "album 8"), ("artist", "Small"), ("covers-scan", ""), ("put-back", "Some Folder")]  # fmt: skip
+    page = client.get("/queue", headers=ME).text
+    assert "Nothing runs" not in page and "<b>rematch</b> · Somebody – First &lt;Album&gt;" in page
+    waiting = page.split('<ol id="waiting">')[1].split("</ol>")[0]
+    assert waiting.count("<li>") == 4 and "rematch" not in waiting
+    assert waiting.index("cover-apply") < waiting.index("Small") < waiting.index("covers-scan")
 
 
 def test_artist_and_task_routes(tmp_path):
