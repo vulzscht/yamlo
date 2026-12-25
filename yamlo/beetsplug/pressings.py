@@ -275,14 +275,13 @@ class Pressings(BeetsPlugin):
         mbid = cands[0].info.album_id
         if not mbid:
             return
-        # a reimport (`import -L`) matches its own album: not a double
+        # a reimport (`import -L`) matches its own album: not a double. beets
+        # clears the ids of the items it reads from the library, so the album
+        # is known by its files
         items = list(getattr(task, "items", None) or [])
-        own = {i.album_id for i in items if getattr(i, "id", None)}
-        have = [
-            (a.id, _where(a), list(a.items()))
-            for a in session.lib.albums(MatchQuery("mb_albumid", mbid))
-            if a.id not in own
-        ]
+        own = {i.path for i in items}
+        have = [(a.id, _where(a), list(a.items())) for a in session.lib.albums(MatchQuery("mb_albumid", mbid))]
+        have = [h for h in have if not own.intersection(i.path for i in h[2])]
         have += [(None, "earlier in this import", its) for its in self._taken.get(id(session), {}).get(mbid, [])]
         if not have:
             return

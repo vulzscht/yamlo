@@ -501,6 +501,9 @@ def step_import(run: tasks.Run) -> dict:
         and (before["mb_albumid"] != before["release"])
     ):
         out.update(status="not-taken", problems=["beets did not take the release (import.log, beet.log)"])
+    elif not discogs and skipped(os.path.join(st, "import.log")):
+        # onto the release it is on already, the ids say nothing: beets' log does
+        out.update(status="not-taken", problems=["beets skipped the album (import.log, beet.log)"])
     else:
         problems = check_files(before["items"], finals, lf.read_manifest(os.path.join(st, "manifest.tsv")))
         lost = [f for f, r in zip(finals, rows, strict=True) if r is None]
@@ -523,6 +526,14 @@ def step_import(run: tasks.Run) -> dict:
             out.update(status="problems", problems=problems)
     _save(os.path.join(st, "after.json"), {**out, "finals": finals})
     return {k: v for k, v in out.items() if k != "finals"}
+
+
+def skipped(log: str) -> bool:
+    """Whether beets' import log says that it left the album as it was."""
+    if not os.path.exists(log):
+        return False
+    with open(log, encoding="utf-8", errors="replace") as fh:
+        return any(line.startswith(("skip ", "duplicate-skip ")) for line in fh)
 
 
 def nested(folder: str) -> list[str]:
