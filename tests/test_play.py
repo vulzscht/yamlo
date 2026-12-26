@@ -126,6 +126,34 @@ def test_two_discs_are_one_album_with_disc_numbers(s):
     assert got["covers"] == 2
 
 
+SIDES = """PERFORMER "Band"
+TITLE "Record"
+FILE "side A.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "One"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Two"
+    INDEX 01 00:04:00
+FILE "side B.wav" WAVE
+  TRACK 03 AUDIO
+    TITLE "Three"
+    INDEX 01 00:00:00
+"""
+
+
+def test_a_record_side_with_one_track_has_its_title_too(s):
+    src = s.downloads_dir / "Record [LP]"
+    for side in "AB":
+        image(src / f"side {side}.wav")
+    (src / "LP.cue").write_text(SIDES)
+    _, _, got = put(s, src)
+    assert (got["images"], got["tracks"]) == (2, 3)
+    text, p = cue_of(s.play_dir / "Record [LP]" / "side B.cue")
+    assert p["album"]["title"] == "Record" and [t["title"] for t in p["files"][0]["tracks"]] == ["Three"]
+    assert "REM DISCNUMBER 2\nREM TOTALDISCS 2\n" in text
+
+
 @pytest.mark.parametrize("titles, want", [
     (["Box (CD1)", "Box (CD2)"], "Box"), (["Box, Disc 1 of 2", "Box, Disc 2 of 2"], "Box"), (["Same", "Same"], "Same"),
     (["Breaker", "Restless"], ""), (["Live [A 1]", "Live [A 2]"], "Live"), (["CD 1", "CD 2"], ""),

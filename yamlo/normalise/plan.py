@@ -82,6 +82,15 @@ def linked(path: str, ours: set[tuple[int, int]] = frozenset()) -> bool:
         return False
 
 
+def titled(path: str) -> bool:
+    """A file whose tags name it."""
+    try:
+        f = mutagen.File(path)
+    except Exception:  # noqa: BLE001  (unreadable: left as it is)
+        return True
+    return f is None or bool(read_tags(f)[1].get("title"))
+
+
 def find_images(dp: str, names_here: list[str], audio: set[str], facts: dict[str, Facts]) -> dict[str, list[dict]]:
     """The folder's disc images: {image name: [its cues]} (choose_cue picks
     one), from the cue files beside them, then the cues kept inside the audio."""
@@ -106,8 +115,14 @@ def find_images(dp: str, names_here: list[str], audio: set[str], facts: dict[str
         cues.append({"name": n, "encoding": enc, "parsed": p})
     images = defaultdict(list)  # image name -> [(cue, file entry)]
     for c in cues:
-        for f in c["parsed"]["files"]:
-            if f["resolved"] and len(f["tracks"]) >= 2:
+        here = [f for f in c["parsed"]["files"] if f["resolved"]]
+        # a rip with a file per record side: a side with one track is an image
+        # of that track, which only the cue names. A file with a title of its
+        # own is a track already.
+        sides = any(len(f["tracks"]) >= 2 for f in here)
+        for f in here:
+            one = sides and len(f["tracks"]) == 1 and not titled(os.path.join(dp, f["resolved"]))
+            if len(f["tracks"]) >= 2 or one:
                 images[f["resolved"]].append({**c, "exact": f["exact"], "entry": f})
     for n in sorted(audio):
         if n in images or not facts[n].cuesheet:
