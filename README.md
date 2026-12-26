@@ -62,17 +62,29 @@ that way, another one is needed) or they differ (the file went bad here, the
 same torrent fixes it). It links the page each torrent came from. What the
 person takes of it becomes a delete a person runs on `/deletes`.
 
-The Downloads page (`/downloads`) holds the releases of the downloads folder
-against an artist's old folder and the library, track by track: the same
-audio, or the same title and a length within four seconds; the tracks of a
-disc image count by its cue sheet. Copies of one album among the downloads
-stand together, held against each other by their sound: whether they are the
-same master, and how much dynamic range each has. One of them is ticked. A
-person picks what to bring in and which
-old releases to drop. What comes in is hard links, so it takes no space and
-the torrents go on seeding: the import splits an image straight from its
-link, and gives a separate track its own copy just before it tags it. An old
-release that is dropped is set aside first; its delete is planned once the
+The Workflow page (`/workflow`) draws the import from a download to an album
+in the music server, step by step, with the two ways a release can go: one
+file per track, or one file per disc with a cue sheet, which is never cut.
+A box opens the page where its step is done or seen, where there is one.
+
+The Downloads page (`/downloads`) stands by artist: a block with all of the
+artist's downloads folders, and one button that compares them together. Each
+folder's line says when it was compared and how many releases it has, that
+files came or went in it since, or that no comparison covered it yet; artists
+with something left to compare come first, and folders without an artist wait
+at the bottom for one. To see a change, the page looks at the times of the
+directories only, never at the files, and waits two seconds at most.
+
+A comparison holds the releases of those folders against the artist's old
+folder and the library, track by track: the same audio, or the same title and
+a length within four seconds; the tracks of a disc image count by its cue
+sheet. Copies of one album among the downloads stand together, held against
+each other by their sound: whether they are the same master, and how much
+dynamic range each has. One of them is ticked. A person picks what to bring in
+and which old releases to drop. What comes in is hard links, so it takes no
+space and the torrents go on seeding: the import splits an image straight from
+its link, and gives a separate track its own copy just before it tags it. An
+old release that is dropped is set aside first; its delete is planned once the
 artist is imported, and a person runs it on `/deletes`.
 
 The Just play page (`/play`) is the short way: a folder of the downloads or

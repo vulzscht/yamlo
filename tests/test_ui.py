@@ -12,6 +12,7 @@ from yamlo.web import create_app
 ME = {"x-authentik-username": "alice"}
 PAGES = {
     "/": None,
+    "/workflow": None,
     "/queue": "scan the root for new folders",
     "/review": "look for albums without a card",
     "/review?artist=Band": "import the picked ones (0)",
@@ -37,7 +38,7 @@ def test_each_page_has_the_menu_and_its_main_action_on_top(tmp_path, path, main)
     assert r.text.count("Your sign-in ran out.") == 1
     assert r.text.index("window.fetch = ") < r.text.index("<main>")
     menu = re.search(r'<nav class="menu".*?</nav>', r.text, re.S).group(0)
-    assert menu.count("<a ") == 13
+    assert menu.count("<a ") == 14
     here = re.findall(r'<a href="([^"]+)" aria-current="page"', menu)
     assert here == ([] if path.startswith("/settings") else ["/" + path[1:].split("?")[0].split("/")[0]])
     body = r.text[r.text.index("<main>") :].split("<script>\n  const")[0]

@@ -37,6 +37,7 @@ from . import (
     review_web,
     tasks,
     tokens,
+    workflow_web,
 )
 from . import artists as _artists  # noqa: F401  (registers the scan kind)
 from . import picks as _picks  # noqa: F401  (registers the import-picks kind)
@@ -270,6 +271,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     play_web.register(app, settings, status, who)
     cleanup_web.register(app, settings, status, who)
     bring_web.register(app, settings, status, who)
+    workflow_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 

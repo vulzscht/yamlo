@@ -306,6 +306,22 @@ def top_folders(settings) -> list[str]:
         return []
 
 
+def stamp(top: str) -> dict | None:
+    """What tells that files came or went in a folder, without a look at any
+    of them: the newest change of its directories, and how many there are.
+    A hard link made elsewhere changes neither. None: it cannot be read."""
+    newest, dirs, todo = 0, 0, [top]
+    try:
+        while todo:
+            path = todo.pop()
+            newest, dirs = max(newest, os.stat(path).st_mtime_ns), dirs + 1
+            with os.scandir(path) as it:
+                todo += [os.path.join(path, d) for d in _dirs([e.name for e in it if e.is_dir(follow_symlinks=False)])]
+    except OSError:
+        return None
+    return {"mtime": newest, "dirs": dirs}
+
+
 def still_broken(settings, artist: str) -> set[str]:
     """What stopped the last decode, without what the rules take by now."""
     paths = [p for p, _, _ in cleanup.stops(settings, artist)]
@@ -317,6 +333,7 @@ def still_broken(settings, artist: str) -> set[str]:
 def compare(settings, artist: str, also: list[str], stopping=lambda: False, cache=None) -> dict:
     down, top = downloads(settings), cleanup.artist_dir(settings, artist)
     names = tops(settings, artist, also)
+    stamps = {n: stamp(os.path.join(down, n)) for n in names}  # first: what changes from here on was not seen
     leave = {os.path.join(down, n) for n in top_folders(settings)} - {os.path.join(down, n) for n in names}
     new = [read(u, down, stopping) for u in units(down, leave)] if names else []
     # what is there already as a link is the download itself, not an old release
@@ -388,7 +405,7 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
         out_old.append({**_shape(r), "same": sum(bool(v) for v in same.values()), "rows": rows,
                         "broken": sum(a["path"] in stops for a in r["files"]),
                         "whole": r["folder"] == "."})  # fmt: skip
-    return {"tops": names, "new": out_new, "old": out_old, "shelf": shelf}
+    return {"tops": names, "stamps": stamps, "new": out_new, "old": out_old, "shelf": shelf}
 
 
 def suggest(lacking: list[list[tuple[str, float, bool]]], tracks: list[int], here: set[int] = frozenset()) -> list[int]:
