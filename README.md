@@ -69,12 +69,15 @@ in the music server, step by step, with the two ways a release can go: one
 file per track, or one file per disc with a cue sheet, which is never cut.
 A box opens the page where its step is done or seen, where there is one.
 
-The Downloads page (`/downloads`) stands by artist: a block with all of the
-artist's downloads folders, and one button that compares them together. Each
+The Downloads page (`/downloads`) stands by artist: a block, closed until it
+is clicked, with all of the artist's downloads folders, and one button that compares them together. Each
 folder's line says when it was compared and how many releases it has, that
 files came or went in it since, or that no comparison covered it yet; artists
 with something left to compare come first, and folders without an artist wait
-at the bottom for one. To see a change, the page looks at the times of the
+at the bottom for one. The artists are those of a list the operator gives, one
+name a line (`yamlo known-artists <file>`), and those a person compared by hand;
+without a list, every folder of the queue counts as one. A folder belongs to an
+artist when its name holds the artist's as whole words. To see a change, the page looks at the times of the
 directories only, never at the files, and waits two seconds at most.
 
 A comparison holds the releases of those folders against the artist's old

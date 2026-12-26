@@ -29,10 +29,17 @@
     h2 { font-size: 17px; margin: 26px 0 6px; }
     select { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
     input[type="text"] { font: inherit; font-size: 13px; background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
-    .artist { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
-    .artist header { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
-    .artist h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
-    .artist header button { margin-left: auto; }
+    .bar { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+    .bar h2 { margin-right: auto; }
+    summary { cursor: pointer; }
+    summary h2, summary h3 { display: inline; }
+    summary:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+    .artist { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+    .artist details { flex: 1; min-width: 0; }
+    .artist summary { padding: 3px 0; }
+    .artist h3 { font-size: 16px; margin: 0 8px 0 2px; overflow-wrap: anywhere; }
+    .artist button { flex: none; max-width: 45%; }
+    #without { margin-top: 26px; }
     .numbers { font-size: 14px; font-variant-numeric: tabular-nums; }
     td { overflow-wrap: anywhere; }
     select { max-width: 100%; }
@@ -45,7 +52,7 @@
   <p class="muted"><a href="/">yamlo</a> · what the downloads folder has that an artist lacks</p>
   <div class="tools"><span id="msg" class="muted">Press Compare in an artist's block.</span></div>
   {{ how([
-  "Each block is one artist with all of its downloads folders. A line says whether the last comparison covered that folder, and whether files came or went in it since. Artists with something left to compare come first.",
+  "Each block is one artist you know with all of its downloads folders. Click it to open it: a line says whether the last comparison covered that folder, and whether files came or went in it since. Artists with something left to compare come first, in orange.",
   "<b>Compare</b> takes all the folders of the block together. It holds each release against the artist's old folder and the library, track by track, and changes nothing.",
   "A folder without an artist waits at the bottom: type the artist, and press <b>compare</b>. From then on it stands in that artist's block.",
   "On the artist's page, choose what to <b>bring in</b> and which old releases to <b>drop</b>.",
@@ -53,23 +60,27 @@
   note="Releases come in as hard links: they take no space, and the torrents go on seeding.") }}
   {% if not configured %}<p class="bad">No music root, work dir or downloads folder.</p>{% else %}
   <datalist id="artists">{% for n in artists %}<option value="{{ n }}">{% endfor %}</datalist>
-  <h2>Artists ({{ by_artist|length }})</h2>
+  <div class="bar"><h2>Artists ({{ by_artist|length }})</h2>{% if by_artist %}<button type="button" id="all">Open all</button>{% endif %}</div>
   {% for b in by_artist %}
   <section class="artist">
-    <header><h3><a href="/downloads/{{ b.artist|urlencode }}">{{ b.artist }}</a></h3>
+    <details data-key="{{ b.artist }}">
+    <summary><h3><a href="/downloads/{{ b.artist|urlencode }}">{{ b.artist }}</a></h3>
       <span class="{{ "warn" if b.new or b.changed else "muted" }}">{{ covered(b) }}</span>
-      {% if b.comparing %}<span class="muted">being compared now</span>{% endif %}
-      <button type="button" data-artist="{{ b.artist }}" data-also='{{ b.also|tojson }}'{% if b.new or b.changed %} class="choose"{% endif %}>{{ label(b) }}</button></header>
+      {% if b.comparing %}<span class="muted">being compared now</span>{% endif %}</summary>
     {% if b.summary %}{% set s = b.summary %}<div class="numbers muted">{{ s.releases }} release{{ "" if s.releases == 1 else "s" }} · {{ s.picked }} worth bringing in · {{ s.new_tracks }} new track{{ "" if s.new_tracks == 1 else "s" }}{% if s.here %} · {{ s.here }} brought in{% endif %}{% if s.old %} · {{ s.old }} old release{{ "" if s.old == 1 else "s" }}{% endif %}</div>{% endif %}
     {{ lines(b) }}
+    </details>
+    <button type="button" data-artist="{{ b.artist }}" data-also='{{ b.also|tojson }}'{% if b.new or b.changed %} class="choose"{% endif %}>{{ label(b) }}</button>
   </section>
   {% endfor %}
   {% if no_artist %}
-  <h2>No artist yet ({{ no_artist|length }})</h2>
+  <details id="without" data-key="/" open>
+  <summary><h2>No artist yet ({{ no_artist|length }})</h2></summary>
   <div class="wrap"><table>
     <tr><th>Folder</th><th>Artist</th></tr>
     {% for f in no_artist %}<tr><td>{{ f }}</td><td class="nowrap"><form data-folder="{{ f }}"><input type="text" name="artist" list="artists" maxlength="100" required aria-label="Artist of {{ f }}"> <button>compare</button></form></td></tr>{% endfor %}
-  </table></div>{% endif %}
+  </table></div>
+  </details>{% endif %}
   {% if by_artist and folders %}
   <h2>A folder under the wrong artist?</h2>
   <form data-folder=""><select name="folder" required aria-label="Folder"><option value="">folder…</option>{% for f in folders %}<option>{{ f.folder }}</option>{% endfor %}</select> <input type="text" name="artist" list="artists" maxlength="100" required placeholder="its artist" aria-label="Its artist"> <button>compare</button></form>{% endif %}
@@ -89,6 +100,20 @@
     const at = encodeURIComponent(artist);
     if (await post(`/api/v1/downloads/${at}/compare`, { also })) location.href = `/downloads/${at}`;
   }
+  // which blocks are open is kept in this browser
+  const KEPT = "yamlo.downloads.open", blocks = [...document.querySelectorAll("details[data-key]")];
+  let kept = {};
+  try { kept = JSON.parse(localStorage.getItem(KEPT)) || {}; } catch { /* none kept */ }
+  blocks.forEach(d => { if (d.dataset.key in kept) d.open = kept[d.dataset.key]; });
+  const cards = blocks.filter(d => d.closest(".artist")), all = document.getElementById("all");
+  const word = () => { if (all) all.textContent = cards.every(d => d.open) ? "Close all" : "Open all"; };
+  blocks.forEach(d => d.addEventListener("toggle", () => {
+    kept[d.dataset.key] = d.open;
+    try { localStorage.setItem(KEPT, JSON.stringify(kept)); } catch { /* not kept */ }
+    word();
+  }));
+  if (all) all.onclick = () => { const open = !cards.every(d => d.open); cards.forEach(d => { d.open = open; }); };
+  word();
   document.querySelectorAll("button[data-artist]").forEach(b => b.onclick = () => compare(b.dataset.artist, JSON.parse(b.dataset.also)));
   document.querySelectorAll("form[data-folder]").forEach(f => f.onsubmit = e => {
     e.preventDefault();
