@@ -52,10 +52,17 @@ def register(app: FastAPI, settings, status, who) -> None:
         finally:
             c.close()
 
+    def waits() -> str:
+        c = db.connect(settings.app_db)
+        try:
+            return tasks.setting(c, navidrome.WAITING)
+        finally:
+            c.close()
+
     @app.get("/navidrome", response_class=HTMLResponse, include_in_schema=False)
     def navidrome_page(request: Request):
         ctx: dict = {"who": who(request), "configured": navidrome.configured(settings), "error": "", "scan": None,
-                     "server": None, "missing": None, "notes": [], "rows": PAGE_ROWS}  # fmt: skip
+                     "waits": waits(), "server": None, "missing": None, "notes": [], "rows": PAGE_ROWS}  # fmt: skip
         nd = navidrome.from_settings(settings)
         if nd is not None:
             try:
@@ -83,13 +90,12 @@ def register(app: FastAPI, settings, status, who) -> None:
         if nd is None:
             return refuse(503, "navidrome-not-configured", NOT_CONFIGURED)
         full = bool(body and body.full)
-        try:
-            scan = nd.start_scan(full)
-        except navidrome.NavidromeError as e:
-            return refuse(502, "navidrome-error", str(e))
         c = db.connect(settings.app_db)
         try:
-            tasks.event(c, "navidrome scan", who(request), full=full)
+            scan = navidrome.ask_scan(c, nd, full, who(request))
+            tasks.event(c, "navidrome scan", who(request), full=full, waits=scan["waits"])
+        except navidrome.NavidromeError as e:
+            return refuse(502, "navidrome-error", str(e))
         finally:
             c.close()
         return {"scan": scan, "full": full}
