@@ -1,6 +1,7 @@
 """What can be done with a whole-disc album once it is in the library, from
 its page: another release (task kind `whole-rematch`), and back to the inbox
-(`whole-undo`). Its delete is `file.REMOVE`; a person runs it."""
+(`whole-undo`). Its delete is `file.REMOVE`; a person runs it. And for all of
+them at once, `whole-cues`: cues of before they said their release."""
 
 import os
 
@@ -8,7 +9,7 @@ from .. import tasks
 from . import file as filing
 from . import parts, review, store
 
-REMATCH, UNDO = "whole-rematch", "whole-undo"
+REMATCH, UNDO, CUES = "whole-rematch", "whole-undo", "whole-cues"
 
 
 def shaped(a: dict, release: dict) -> dict | str:
@@ -102,6 +103,33 @@ def step_undo(run: tasks.Run) -> dict:
     return {k: v for k, v in out.items() if k != "moves"}
 
 
+def step_cues(run: tasks.Run) -> dict:
+    """Every album's cues, with its release in them; loose tracks beside
+    them get the same. Again it does nothing."""
+    from .. import navidrome, picks
+
+    out = {"albums": 0, "cues": 0, "problems": []}
+    for a in store.all_there(run.conn):
+        if run.stopping():
+            break
+        if not filing.old_cues(a):
+            continue
+        count = len({d["disc"] for d in a["discs"]})
+        tags = [(os.path.join(a["folder"], t["file"]), filing.loose_tags(a, d, t, count))
+                for d in a["discs"] if not d["image"] for t in d["tracks"]]  # fmt: skip
+        refused = picks.write_all(filing._log_of(run.settings, a), run.id, tags) if tags else None
+        if refused:
+            out["problems"].append(f"{a['folder']}: {refused[1]}")
+            continue
+        out["cues"] += filing.renew_cues(a)
+        out["albums"] += 1
+        out["problems"] += [f"{a['folder']}: {p}" for p in filing.verify(a, audio=False)]
+    if out["cues"]:
+        navidrome.request_scan(run.conn, run.settings, who=run.task["who"])
+    return out
+
+
+tasks.kind(CUES, [("cues", step_cues)], setup=review._setup, teardown=review._teardown)
 tasks.kind(REMATCH, [("rematch", step_rematch)], setup=review._setup, teardown=review._teardown)
 tasks.kind(UNDO, [("undo", step_undo)], setup=review._setup, teardown=review._teardown)
 

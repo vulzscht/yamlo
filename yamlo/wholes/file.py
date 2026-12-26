@@ -149,8 +149,28 @@ def _line(v) -> str:
     return " ".join(str(v or "").replace('"', "'").split())
 
 
-def cue_text(a: dict, d: dict, discs: int) -> str:
-    """The disc's cue: the release's names over the starts the rip has."""
+def edition_of(a: dict) -> str:
+    """The number an album's folder has in brackets beside a namesake's:
+    "ABC-1" of "1975 - Title [ABC-1]"; "" for a folder without one."""
+    m = re.fullmatch(r" \[(.+)\]( \(\d+\))?", os.path.basename(a["folder"]).removeprefix(folder_name(a)))
+    return m[1] + (m[2] or "") if m else ""
+
+
+def release_uuid(a: dict) -> str:
+    """The MusicBrainz release; "" for one of Discogs or by hand."""
+    return a["release_id"] if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", a["release_id"] or "") else ""
+
+
+def ids_text(a: dict) -> str:
+    """What tells the album from another edition with the same title. A music
+    server that does not know these lines passes over them."""
+    said = (("MUSICBRAINZ_ALBUMID", release_uuid(a)), ("ALBUMVERSION", _line(edition_of(a))))
+    return "".join(f'REM {k} "{v}"\n' for k, v in said if v)
+
+
+def cue_text(a: dict, d: dict, discs: int, ids: bool = True) -> str:
+    """The disc's cue: the release's names over the starts the rip has.
+    ids=False: as yamlo wrote it before the cues said their release."""
     out = [f'REM DATE "{a["year"]}"'] if a["year"] else []
     if discs > 1:
         out += [f"REM DISCNUMBER {d['disc']}", f"REM TOTALDISCS {discs}"]
@@ -159,17 +179,42 @@ def cue_text(a: dict, d: dict, discs: int) -> str:
         s = t["start"]
         out += [f"  TRACK {n:02d} AUDIO", f'    TITLE "{_line(t["title"])}"', f'    PERFORMER "{_line(t["artist"])}"',
                 f"    INDEX 01 {s // (60 * FRAMES):02d}:{s // FRAMES % 60:02d}:{s % FRAMES:02d}"]  # fmt: skip
-    return "\n".join(out) + "\n"
+    return ids_text(a) * ids + "\n".join(out) + "\n"
+
+
+def old_cues(a: dict) -> dict[str, bytes]:
+    """{cue: what it is to be}: the album's cues that are yamlo's own of
+    before `ids_text`. One that anything else changed is not among them."""
+    out, count = {}, len({d["disc"] for d in a["discs"]})
+    for d in a["discs"]:
+        path = os.path.join(a["folder"], d["cue"])
+        if not d["image"] or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as fh:
+            have = fh.read()
+        new = cue_text(a, d, count).encode()
+        if have != new and have == cue_text(a, d, count, ids=False).encode():
+            out[path] = new
+    return out
+
+
+def renew_cues(a: dict) -> int:
+    """Those written again, with the release in them; how many."""
+    old = old_cues(a)
+    for path, text in old.items():
+        _write(path, text)
+    return len(old)
 
 
 def loose_tags(a: dict, d: dict, t: dict, discs: int) -> dict:
     """A loose track's tags: what makes it one album with the discs beside
-    it. No release ids, which the cues cannot carry: a music server would
-    take the track for an album of its own."""
+    it, so the same ids as its cues and no others: a music server would take
+    the track for an album of its own."""
     return {"title": t["title"], "artist": t["artist"], "albumartist": a["albumartist"], "album": a["album"],
             "track": t["n"], "tracktotal": None, "disc": d["disc"] if discs > 1 else None,
             "disctotal": discs if discs > 1 else None, "year": a["year"], "month": None, "day": None,
-            "original_year": None, "original_month": None, "original_day": None, "mb_albumid": None,
+            "original_year": None, "original_month": None, "original_day": None,
+            "mb_albumid": release_uuid(a) or None, "albumdisambig": edition_of(a) or None,
             "mb_releasetrackid": None, "mb_trackid": None, "mb_releasegroupid": None, "mb_albumartistid": None,
             "albumtype": None, "albumtypes": None, "comp": None, "catalognum": None, "barcode": None,
             "label": None, "country": None, "media": None, "albumstatus": None}  # fmt: skip
@@ -610,7 +655,7 @@ def rematch(conn, settings, album_id: int, release: dict, who: str = "", task_id
     name_files(new["discs"], new["album"])
     folder = album_folder(settings, new, a["folder"])
     count = len({d["disc"] for d in new["discs"]})
-    tags = [(src, loose_tags(new, d, t, count)) for d in new["discs"] if not d["image"]
+    tags = [(src, loose_tags({**new, "folder": folder}, d, t, count)) for d in new["discs"] if not d["image"]
             for t, src in zip(d["tracks"], d["from"], strict=True)]  # fmt: skip
     refused = write_all(pl, task_id, tags) if tags else None
     if refused:

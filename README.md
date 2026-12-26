@@ -96,7 +96,8 @@ Whole discs: a release kept as one file per disc never goes through beets. Its
 release is found by the rip log, the cue sheet, the track lengths and the
 scans, and only one sure match is taken. The disc is hard-linked into the
 library with one new UTF-8 cue sheet and a cover, so the music server must read
-cue sheets, and yamlo keeps the track list in its own database. The Library
+cue sheets (`REM MUSICBRAINZ_ALBUMID` and `REM ALBUMVERSION` say which edition it
+is: a server that skips them shows two editions with one title as one album), and yamlo keeps the track list in its own database. The Library
 page shows such an album beside those of beets; it can be re-matched (the cue
 sheets are made anew, the discs are not written to), taken back to the inbox,
 or planned for a delete that leaves the downloads alone. What is not sure, or
