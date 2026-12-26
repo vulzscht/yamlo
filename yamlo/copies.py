@@ -12,7 +12,11 @@ Of the copies one is taken: lossless before lossy, a CD before a vinyl rip,
 whole tracks before shortened ones, then the one with the most dynamic range,
 and among equals the one with more tracks, then the one that brings the least
 else along. An album the library has needs none. A release with a disc image
-the import cannot split (`unsplit`) is never taken: it would stop the import."""
+the import cannot split (`unsplit`) is never taken: it would stop the import.
+
+A box that holds several albums which others have one by one stands for none
+of them: beside it, or with it in the library, each album still comes in on
+its own (`boxes`)."""
 
 import difflib
 import hashlib
@@ -21,6 +25,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
 
 from . import db, sound, tasks
 
@@ -276,10 +281,29 @@ def _length(group: list[dict]) -> list[float]:
     return out
 
 
+def boxes(groups: list[dict]) -> set:
+    """Releases, and folders of the library, that hold two albums or more
+    which other releases have one by one. An album with a second disc of its
+    own is no box."""
+    has = defaultdict(set)  # who: the albums there; a folder is ("shelf", place)
+    for n, g in enumerate(groups):
+        for d in [] if g["extra"] else g["discs"]:
+            has[d["release"]].add(n)
+            for p in d["places"]:
+                has["shelf", p].add(n)
+    out = set()
+    for who, mine in has.items():
+        parts = {frozenset(x) for w, x in has.items() if not isinstance(w, tuple) and x < mine}
+        if any(not a & b for a, b in combinations(parts, 2)):
+            out.add(who)
+    return out
+
+
 def compare(releases: list[dict], shelved, here: set[int], cache: Cache, workers: int = 4,
             stopping=lambda: False) -> tuple[list[list[dict]], set[int]]:  # fmt: skip
     """For every release what is to be said of its discs that have copies, and
-    the numbers of the releases to take. `shelved(track)`: the library has it."""
+    the numbers of the releases to take. `shelved(track)`: the folders of the
+    library that have it."""
     every = discs(releases)
     groups = []
     for ids in albums(every, releases, stopping):
@@ -291,9 +315,17 @@ def compare(releases: list[dict], shelved, here: set[int], cache: Cache, workers
             files = [t["file"] for t in d["list"]]
             d |= {"range": None, "master": None, **h, "short": round(-s),
                   "lossless": all(f["lossless"] for f in files),
-                  "vinyl": bool(VINYL.search(releases[d["release"]]["folder"]))}  # fmt: skip
-        shelf = any(sum(map(shelved, d["list"])) >= MOST * len(d["list"]) for d in group)
-        groups.append({"discs": group, "shelf": shelf, "extra": max(len(d["list"]) for d in group) < 3})
+                  "vinyl": bool(VINYL.search(releases[d["release"]]["folder"])),
+                  "held": [set(shelved(t)) for t in d["list"]]}  # fmt: skip
+            enough = MOST * len(d["list"])
+            d["places"] = {p for p, n in Counter(p for h in d["held"] for p in h).items() if n >= enough}
+            d["shelf"] = sum(map(bool, d["held"])) >= enough
+        groups.append({"discs": group, "shelf": any(d["shelf"] for d in group),
+                       "extra": max(len(d["list"]) for d in group) < 3})  # fmt: skip
+    boxed = boxes(groups)
+    for g in groups:
+        places = {("shelf", p) for d in g["discs"] for p in d["places"]}
+        g["boxed"] = bool(places) and places <= boxed
     stuck = {i for i, r in enumerate(releases) if r["unsplit"]}
     taken = set(here) - stuck
     able = {i for i, r in enumerate(releases) if not r["unfinished"]} - stuck | taken
@@ -315,26 +347,44 @@ def compare(releases: list[dict], shelved, here: set[int], cache: Cache, workers
                                  len(releases[d["release"]]["tracks"]), d["image"], d["release"]))  # fmt: skip
         return left
 
-    needed = [g for g in groups if not g["shelf"] and not g["extra"] and of(g) & able]
+    alone = able - boxed
+
+    def wanted(g: dict) -> bool:
+        return of(g) & alone if g["boxed"] else not g["shelf"] and of(g) & able
+
+    def covered(d: dict, g: dict) -> bool:
+        """Whether what comes in, or the library, has this disc's album."""
+        n = len(d["list"])
+        if g["extra"]:  # loose songs, wherever they are
+            have = align(d["list"], [t for i in taken for t in releases[i]["tracks"]], alike=False)
+            return all(i in dict(have) or d["held"][i] for i in range(n))
+        no = boxed if d["release"] in alone else set()
+        if d["shelf"] and (not d["places"] or any(("shelf", p) not in no for p in d["places"])):
+            return True
+        for e in g["discs"]:
+            if e["release"] in taken - no and len(align(d["list"], e["list"])) >= MOST * n:
+                return True
+        # one concert cut into other discs: half of it in one release
+        return any(2 * len(align(d["list"], releases[i]["tracks"], alike=False)) >= n for i in of(g) & taken - no)
+
+    needed = [g for g in groups if not g["extra"] and wanted(g)]
     # first what only one release has: it comes in whatever else is there
     for g in needed:
         if len(of(g) & able) == 1:
             taken |= of(g) & able
     for g in needed:
-        best, mine = rank(g, able), rank(g, taken)
+        among = alone if of(g) & alone else able
+        best, mine = rank(g, among), rank(g, taken & among)
         if not mine or _worse(mine[0], best[0]):
             taken.add(best[0]["release"])
     # what none of those has comes in as well: a chain of copies may have joined
     # two albums, and loose songs are no album of their own
     for g in groups:
-        for d in [] if g["shelf"] else rank(g, able):
-            if d["release"] in taken or any(
-                len(align(d["list"], e["list"])) >= MOST * len(d["list"]) for e in g["discs"] if e["release"] in taken
-            ):
-                continue
-            have = align(d["list"], [t for i in taken for t in releases[i]["tracks"]], alike=False)
-            lacking = [t for i, t in enumerate(d["list"]) if i not in dict(have) and not shelved(t)]
-            if len(lacking) > (0 if g["extra"] else len(d["list"]) / 2):
+        first = rank(g, able)
+        rest = [d for d in g["discs"] if d["release"] in able and not any(d is e for e in first)]
+        rest.sort(key=lambda d: (not d["lossless"], d["vinyl"], bool(d["short"]), -(d["range"] or 0)))
+        for d in [] if g["extra"] and g["shelf"] else [*first, *rest]:
+            if d["release"] not in taken and not covered(d, g):
                 taken.add(d["release"])
     return _said(releases, groups, taken, rank), taken
 
@@ -357,6 +407,7 @@ def _said(releases: list[dict], groups: list[dict], taken: set[int], rank) -> li
             out[d["release"]].append({
                 "album": n, "copies": len(ids), "tracks": len(d["list"]), "range": d["range"],
                 "short": d["short"], "vinyl": d["vinyl"], "shelf": g["shelf"],
+                "boxed": g["boxed"],
                 "than": best["release"], "than_range": best["range"],
                 "same": None if d is best or d["master"] is None or best["master"] is None
                 else d["master"] == best["master"],

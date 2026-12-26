@@ -45,7 +45,8 @@
   <h2>Folders of the downloads{% if a.block.folders %}: <span class="{{ "warn" if a.block.new or a.block.changed else "muted" }}">{{ covered(a.block) }}</span>{% endif %}</h2>
   {% if a.block.folders %}{{ lines(a.block) }}{% else %}<p class="muted">None is named after this artist. Choose one above, or press {{ label(a.block) }}: it also finds those that share a file with the artist's folder.</p>{% endif %}
   {{ how([
-  "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked is one copy of each album the library lacks. Or tick only what neither the old folder nor the library has.",
+  "<b>bring in</b> hard-links a release into the artist's folder. It takes no space and the torrent goes on seeding. Ticked is one copy of each album the library lacks; an album you have on its own comes in even if a box has it too. Or tick only what neither the old folder nor the library has.",
+  "<b>I'm a music lover</b> ticks every pressing instead, so you can hear the difference. Left out are lossy copies of what is there lossless, and the very same audio twice. It holds for every artist until you switch it off. Expect more cards in Review: pressings are harder to tell apart.",
   "Copies of one album stand together. Lossless goes before lossy, a CD before a vinyl rip, whole tracks before shorter ones; then the copy with the most dynamic range, then the one with more tracks. A disc that neither plays whole nor can be cut (DSD, say) is never ticked: it would wait in Review.",
   "<b>drop</b> sets an old release aside, so the import takes the new one only. Its line says which tracks would be lost, counting what is ticked, the library, and the old releases that stay.",
   "Run the artist on <a href='/queue'>Queue</a> and look at the result.",
@@ -63,14 +64,16 @@
   {% if not a.summary %}<p class="muted">Not compared yet.</p>{% else %}
   <h2>Releases in the downloads ({{ r.new|length }})</h2>
   {% if r.new %}
-  <p><button data-tick="pick">tick one copy of each album</button> <button data-tick="adds">tick only what is new here</button></p>
+  {% set every = a.every and r.new[0].every is defined %}
+  <p><label><input type="checkbox" id="lover"{% if a.every %} checked{% endif %}>I'm a music lover: tick every pressing</label>{% if r.new[0].every is not defined %} <span class="warn">compare again first: this comparison did not look for them</span>{% endif %}</p>
+  <p><button data-tick="pick">tick one copy of each album</button> {% if r.new[0].every is defined %}<button data-tick="every">tick every pressing</button> {% endif %}<button data-tick="adds">tick only what is new here</button></p>
   <div class="wrap"><table>
     <tr><th>Bring in</th><th>Release</th><th class="n">Tracks</th><th class="n">GB</th><th>Format</th><th class="n">Range</th><th>Against the copy taken</th><th>New tracks</th><th class="n">In the old folder</th><th class="n">In the library</th></tr>
     {% for g in shown %}
-    <tr class="head"><th colspan="10">{% if g.title == "copies" %}{{ g.rows|length }} copies of one album{% elif g.title == "sets" %}Sets of several albums{% else %}One copy only{% endif %}</th></tr>
+    <tr class="head"><th colspan="10">{% if g.title == "copies" %}{{ g.rows|length }} copies of one album{% if g.none and not every %} <span class="warn">none ticked: another release has it</span>{% endif %}{% elif g.title == "sets" %}Sets of several albums{% else %}One copy only{% endif %}</th></tr>
     {% for i in g.rows %}{% set x = r.new[i] %}{% set d = said[i] %}
     <tr>
-      <td>{% if x.here %}<span class="ok">brought in</span>{% elif x.unfinished %}<span class="warn">not finished</span>{% else %}<input type="checkbox" data-bring="{{ i }}" aria-label="Bring in {{ x.folder }}"{% if x.pick %} checked{% endif %}>{% endif %}</td>
+      <td>{% if x.here %}<span class="ok">brought in</span>{% elif x.unfinished %}<span class="warn">not finished</span>{% else %}<input type="checkbox" data-bring="{{ i }}" aria-label="Bring in {{ x.folder }}"{% if (x.every if every else x.pick) %} checked{% endif %}>{% endif %}</td>
       <td>{{ x.folder }}</td><td class="n">{{ x.tracks }}</td><td class="n">{{ "%.2f"|format(x.bytes / 1e9) }}</td><td>{{ x.codecs }}</td>
       <td class="n">{{ d.range }}</td>
       <td>{% for look, text, than in d.lines %}<div class="{{ look }}">{{ text }}{% if than %} <span class="muted">{{ than }}</span>{% endif %}</div>{% endfor %}{% if d.more %}<details><summary>{{ d.more|length }} {{ "track" if d.more|length == 1 else "tracks" }} that one lacks</summary>{% for t in d.more %}{{ t }}<br>{% endfor %}</details>{% endif %}</td>
@@ -162,6 +165,10 @@
   if (document.getElementById("go")) {
     all("input[data-bring], input[data-drop]").forEach(i => i.onchange = show);
     show();
+    document.getElementById("lover")?.addEventListener("change", async e => {
+      const r = await fetch("/api/v1/downloads", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ every: e.target.checked }) });
+      if (r.ok) location.reload(); else { e.target.checked = !e.target.checked; say("not saved", true); }
+    });
     all("button[data-tick]").forEach(b => b.onclick = () => {
       all("input[data-bring]").forEach(i => { i.checked = !!fresh[+i.dataset.bring][b.dataset.tick]; });
       show();
