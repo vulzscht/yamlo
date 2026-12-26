@@ -220,6 +220,38 @@ def test_the_library_counts_too(s, tmp_path):
     assert (title, by, shelved, as_good, beside) == ("Alpha", [0], True, True, [])
 
 
+def test_what_an_import_filed_under_other_names_is_there_too(s, tmp_path):
+    shelf = tmp_path / "shelf"
+    down = s.downloads_dir / "Band"
+    for n, name in enumerate(("Alpha", "Beta", "Gamma", "Delta", "Omega")):
+        tune(down / name / f"{name}.wav", 20 + 10 * n, n)
+    items = [("Alpha", "Side Project/One/01.wav", 20), ("[untitled]", "Side Project/Two/01.wav", 30),
+             ("Gamma", "Various Artists/Three/01.wav", 40), ("Delta", "Various Artists/Not ours/01.wav", 50),
+             ("Omega", "Somebody/Else/01.wav", 60)]  # fmt: skip
+    for n, (_, rel, seconds) in enumerate(items):
+        tune(shelf / rel, seconds, n)
+    lib = tmp_path / "beets.db"
+    c = sqlite3.connect(lib)
+    c.execute("CREATE TABLE items (id INTEGER, title TEXT, length REAL, path BLOB, albumartist TEXT, artist TEXT)")
+    # beets keeps a path in full, or from the library's folder
+    c.executemany("INSERT INTO items VALUES (1, ?, ?, ?, 'x', 'x')",
+                  [(t, n, os.fsencode(p if i else str(shelf / p))) for i, (t, p, n) in enumerate(items)])  # fmt: skip
+    c.commit()
+    c.close()
+    s = replace(s, beets_library=lib, library_dir=shelf)
+
+    def fresh() -> dict:
+        return {x["folder"].split("/")[-1]: bool(x["fresh"]) for x in compared(s)[1]["result"]["new"]}
+
+    assert set(fresh().values()) == {True}  # nobody imported it from here
+    for work_of, rel in (("Band", items[0][1]), ("Band (2)", items[2][1]), ("Bandana", items[4][1])):
+        log = s.work_dir / work_of / "beets" / "moves.tsv"
+        log.parent.mkdir(parents=True)
+        log.write_text(f"t\tmove\t/from/{work_of}\t{shelf / rel}\n")
+    got = fresh()
+    assert got == {"Alpha": False, "Beta": False, "Gamma": False, "Delta": True, "Omega": True}
+
+
 def test_links_come_in_and_old_ones_wait_for_a_person(s):
     down, band = s.downloads_dir / "Band - All", s.music_root / "Band"
     tune(down / "New" / "CD1" / "Alpha.wav", 30)
