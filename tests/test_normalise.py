@@ -144,6 +144,58 @@ def test_split_lossless_image(share, ctx, album, ext):
     assert pcm(joined) == whole
 
 
+SIDES = """PERFORMER "Band"
+TITLE "Record"
+FILE "side A.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "One"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Two"
+    INDEX 01 00:01:00
+FILE "side B.flac" WAVE
+  TRACK 03 AUDIO
+    TITLE "Three"
+    INDEX 01 00:00:00
+FILE "side C.flac" WAVE
+  TRACK 04 AUDIO
+    TITLE "Four"
+    INDEX 01 00:00:00
+"""
+
+
+def record(folder, *titled):
+    """A rip with a file per side; `titled` sides have a title in their tags."""
+    folder.mkdir()
+    for n, side in enumerate("ABC"):
+        named = ["-metadata", "title=Own title"] if side in titled else []
+        fixtures.ffmpeg("-f", "lavfi", "-i", f"sine=frequency={300 + 100 * n}:duration=3", *named,
+                        str(folder / f"side {side}.flac"))  # fmt: skip
+    (folder / "LP.cue").write_text(SIDES)
+    return folder
+
+
+@needs_tools
+def test_record_sides_with_one_track_are_not_the_tracks_of_the_others(tmp_path):
+    lp = record(tmp_path / "LP")
+    whole = pcm(lp / "side B.flac")
+    ops = plan_dir(str(lp))
+    assert [(o["op"], o["src"], o["tracks"], o["disc"], o["discs"]) for o in ops] == [
+        ("split", "side A.flac", 2, 1, 3), ("split", "side B.flac", 1, 2, 3), ("split", "side C.flac", 1, 3, 3),
+    ]  # fmt: skip
+    assert ap.apply(ops, ap.Ctx(str(tmp_path / "out"), str(tmp_path), str(tmp_path / "scratch"))) == {
+        ("split", "ok"): 3}  # fmt: skip
+    assert sorted(f.name for f in lp.glob("*.flac")) == [
+        "1-01 - One.flac", "1-02 - Two.flac", "2-01 - Three.flac", "3-01 - Four.flac"]  # fmt: skip
+    assert pcm(lp / "2-01 - Three.flac") == whole
+
+
+@needs_tools
+def test_a_side_with_a_title_of_its_own_is_a_track_already(tmp_path):
+    lp = record(tmp_path / "LP", "B")
+    assert [o["src"] for o in plan_dir(str(lp))] == ["side A.flac", "side C.flac"]
+
+
 def behind_a_disc_image(wv, out, cue_text=""):
     """An .iso.wv: an ISO 9660 image's first sectors, the WavPack, a scan."""
     from mutagen.apev2 import APEv2
