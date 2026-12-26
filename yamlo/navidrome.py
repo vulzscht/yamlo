@@ -26,7 +26,11 @@ beets lays out and Navidrome scans), or Navidrome's own library path when
 that is unset.
 
 A scan after a write: `request_scan(conn)` queues one `navidrome-scan` task,
-or returns the one already queued.
+or returns the one already queued. Navidrome answers `startScan` as usual
+while it is scanning, and does nothing: what was written after that scan had
+passed would stay unseen. So a request that finds a scan running is kept
+(`ask_scan`), and the worker queues it again when that scan is over
+(`scan_again`).
 """
 
 import csv
@@ -45,6 +49,7 @@ from .net import Client, NetError
 SUBSONIC_VERSION = "1.16.1"
 CLIENT = "yamlo"
 SCAN_KIND = "navidrome-scan"
+WAITING = "navidrome_scan_waiting"  # setting: "", "quick" or "full"
 PAGE = 500
 MISSING_MAX = 50_000
 
@@ -391,12 +396,32 @@ def request_scan(conn, settings=None, full: bool = False, who: str = "") -> int 
     return tasks.enqueue(conn, SCAN_KIND, {"full": True} if full else {}, who=who)
 
 
+def ask_scan(conn, nd: "Navidrome", full: bool = False, who: str = "") -> dict:
+    """A scan now; while another runs, one after it (`waits`)."""
+    now = nd.scan_status()
+    if not now["scanning"]:
+        return {**nd.start_scan(full), "waits": False}
+    if tasks.setting(conn, WAITING) != "full":  # a full one stays one
+        tasks.set_setting(conn, WAITING, "full" if full else "quick", who)
+    return {**now, "waits": True}
+
+
+def scan_again(conn, settings) -> int | None:
+    """The kept request as a task, once Navidrome has no scan running."""
+    waiting = tasks.setting(conn, WAITING)
+    nd = from_settings(settings) if waiting else None
+    if nd is None or nd.scan_status()["scanning"]:
+        return None
+    tasks.set_setting(conn, WAITING, "", "worker")
+    return request_scan(conn, settings, full=waiting == "full", who="after the scan before it")
+
+
 def step_scan(run: tasks.Run) -> dict:
     nd = from_settings(run.settings)
     if nd is None:
         return {"skipped": "Navidrome is not configured"}
     try:
-        return nd.start_scan(bool(run.args.get("full")))
+        return ask_scan(run.conn, nd, bool(run.args.get("full")), run.task["who"])
     except NavidromeError as e:
         raise tasks.Stopped(str(e)) from None
 

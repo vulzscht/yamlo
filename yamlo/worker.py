@@ -23,6 +23,7 @@ import signal
 import socket
 import sqlite3
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 from . import (
@@ -56,6 +57,7 @@ log = logging.getLogger("yamlo.worker")
 
 # the built-in schedules: name -> (task kind, every so many minutes, whether
 # the settings let it run)
+SCAN_LOOK_SECONDS = 15  # between two looks whether Navidrome is done scanning
 SCHEDULES = {
     "intake": (intake.KIND, intake.SCHEDULE_MINUTES, intake.configured),
     "audit": (audit.KIND, audit.SCHEDULE_MINUTES, audit.configured),
@@ -82,6 +84,7 @@ class Worker:
         self.settings = settings
         self.name = name or socket.gethostname()
         self.stop = threading.Event()
+        self.scan_look = 0.0
         self.conn = db.open_db(settings.app_db)
 
     def heartbeat(self) -> None:
@@ -229,6 +232,7 @@ class Worker:
         self.heartbeat()
         self.recover()
         self.due()
+        self.scan_again()
         task = self.claim()
         if task is None and self.next_artist() is not None:
             task = self.claim()
@@ -240,6 +244,16 @@ class Worker:
         if outcome != "interrupted":
             self.rebuild_records(task)
         return outcome
+
+    def scan_again(self) -> None:
+        """A Navidrome scan asked for while one ran, when that is over."""
+        if time.monotonic() < self.scan_look:
+            return
+        self.scan_look = time.monotonic() + SCAN_LOOK_SECONDS
+        try:
+            navidrome.scan_again(self.conn, self.settings)
+        except navidrome.NavidromeError as e:
+            log.warning("a Navidrome scan still waits: %s", e)
 
     def rebuild_records(self, task: sqlite3.Row) -> None:
         """What the library can be made again from follows it, too."""

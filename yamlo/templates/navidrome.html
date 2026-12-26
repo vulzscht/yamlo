@@ -53,7 +53,7 @@
   <h2>Scan</h2>
   <dl>
     <dt>Server</dt><dd>{{ server.server }} {{ server.server_version }} · API {{ server.api }}</dd>
-    <dt>Now</dt><dd class="{{ 'ok' if scan.scanning else '' }}">{{ 'scanning' if scan.scanning else 'idle' }}{% if scan.type %} · {{ scan.type }}{% endif %}</dd>
+    <dt>Now</dt><dd class="{{ 'ok' if scan.scanning else '' }}">{{ 'scanning' if scan.scanning else 'idle' }}{% if scan.type %} · {{ scan.type }}{% endif %}{% if waits %} · {{ 'a full scan' if waits == 'full' else 'another scan' }} starts after it{% endif %}</dd>
     <dt>Files</dt><dd>{{ scan.count }}{% if scan.folders is not none %} in {{ scan.folders }} folders{% endif %}</dd>
     <dt>Last scan</dt><dd>{{ scan.last_scan or 'never' }}</dd>
     {% if scan.error %}<dt>Error</dt><dd class="bad">{{ scan.error }}</dd>{% endif %}
@@ -109,7 +109,7 @@
                                                         body: JSON.stringify({ full: b.dataset.scan === "true" }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.detail || r.status);
-      msg.textContent = "scan started"; msg.className = "ok";
+      msg.textContent = j.scan.waits ? "a scan is running: yours starts after it" : "scan started"; msg.className = "ok";
       setTimeout(() => location.reload(), 1500);
     } catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
   }));

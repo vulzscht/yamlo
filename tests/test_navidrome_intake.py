@@ -35,6 +35,7 @@ class Fake:
         self.songs = songs or []
         self.has_missing = has_missing
         self.scans: list[dict] = []
+        self.scanning = False
         self.queries: list[dict] = []
         self.logins = 0
         self.jwt = "jwt-1"
@@ -88,11 +89,12 @@ def serve(fake: Fake):
                 return self.send(200, {"subsonic-response": {"status": "failed", "version": "1.16.1",
                                        "error": {"code": 40, "message": "Wrong username or password"}}})  # fmt: skip
             base = {"status": "ok", "version": "1.16.1", "type": "navidrome", "serverVersion": "0.58.0"}
-            status = {"scanning": False, "count": 120, "folderCount": 12, "lastScan": "2000-01-01T00:00:00Z"}
+            status = {"scanning": fake.scanning, "count": 120, "folderCount": 12, "lastScan": "2000-01-01T00:00:00Z"}
             if method == "ping":
                 return self.send(200, {"subsonic-response": base})
             if method == "startScan":
-                fake.scans.append({"full": q.get("fullScan") == "true"})
+                if not fake.scanning:  # while it scans, Navidrome answers the same and does nothing
+                    fake.scans.append({"full": q.get("fullScan") == "true"})
                 status = {**status, "scanning": True, "scanType": "full" if q.get("fullScan") else "quick"}
             elif method != "getScanStatus":
                 return self.send(404, {})
@@ -283,6 +285,33 @@ def test_a_scan_request_is_de_duplicated(tmp_path, fake):
     assert "skipped" in w2.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (tid,)).fetchone()[0]
 
 
+def test_a_request_while_navidrome_scans_is_kept_until_it_is_over(tmp_path, fake, monkeypatch):
+    from yamlo import worker
+
+    monkeypatch.setattr(worker, "SCAN_LOOK_SECONDS", 0)
+    s = nd_settings(tmp_path, fake)
+    w, web = Worker(s, name="w"), TestClient(create_app(s))
+    fake.scanning = True
+    t = navidrome.request_scan(w.conn, s, who="task:1")
+    assert w.run_once() == "done"
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ?", (t,)).fetchone()["result"])
+    assert res["waits"] and fake.scans == []
+    # the button's too, and a full one is not made a quick one by the next
+    for full in (True, False):
+        assert web.post("/api/v1/navidrome/scan", json={"full": full}).json()["scan"]["waits"]
+    assert "a full scan starts after it" in web.get("/navidrome").text
+    assert w.run_once() is None and fake.scans == []
+    fake.scanning = False
+    assert w.run_once() == "done" and fake.scans == [{"full": True}]
+    assert w.run_once() is None and fake.scans == [{"full": True}]  # once
+    assert "scan starts after it" not in web.get("/navidrome").text
+    # Navidrome away: the worker goes on, the request stays
+    tasks.set_setting(w.conn, navidrome.WAITING, "quick")
+    monkeypatch.setattr(navidrome.Navidrome, "scan_status", lambda self: (_ for _ in ()).throw(
+        navidrome.NavidromeError("away")))  # fmt: skip
+    assert w.run_once() is None and tasks.setting(w.conn, navidrome.WAITING) == "quick"
+
+
 def test_the_page_and_its_api(tmp_path, fake):
     work = tmp_path / "work"
     fake.missing = [{"id": "m1", "path": "A/B/01 a.flac", "title": "a", "album": "B"}]
@@ -307,7 +336,7 @@ def test_the_page_and_its_api(tmp_path, fake):
     wrong = TestClient(create_app(settings_for(tmp_path / "w", navidrome_url=fake.url, navidrome_user=USER,
                                                navidrome_password="wrong")))  # fmt: skip
     r = wrong.post("/api/v1/navidrome/scan", json={})
-    assert r.status_code == 502 and r.json()["detail"] == "subsonic startScan: error 40"
+    assert r.status_code == 502 and r.json()["detail"] == "subsonic getScanStatus: error 40"
 
 
 # --- the intake ---------------------------------------------------------------------------------
