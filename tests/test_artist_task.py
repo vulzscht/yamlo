@@ -5,11 +5,12 @@ the library."""
 import json
 import os
 import shutil
+from dataclasses import replace
 
 from test_beets import OFFLINE
 from test_pipeline import needs_tools, settings_for
 
-from yamlo import artist_task, fixtures, tasks
+from yamlo import artist_task, fixtures, navidrome, tasks
 from yamlo.pipeline import Options, Pipeline, lock, lock_holder
 from yamlo.worker import Worker
 
@@ -124,11 +125,16 @@ def test_a_plan_task_writes_under_the_data_dir_only(tmp_path):
 @needs_tools
 def test_the_fixture_artist_through_the_worker(tmp_path):
     artist = fixtures.make(tmp_path / "music")
-    w = Worker(settings_for(tmp_path), name="w")
+    s = replace(settings_for(tmp_path), navidrome_url="http://nd.test", navidrome_user="u", navidrome_password="p")
+    w = Worker(s, name="w")
     tid = artist_task.queue(w.conn, "Fixture Artist", who="alice", **OFF)
+
+    def scans():
+        return [r["who"] for r in w.conn.execute("SELECT who FROM tasks WHERE kind = ?", (navidrome.SCAN_KIND,))]
+
     # the truncated FLAC stops it at decode
     assert w.run_once() == "stopped"
-    assert artist_row(w, "Fixture Artist")["status"] == "stopped:decode"
+    assert artist_row(w, "Fixture Artist")["status"] == "stopped:decode" and scans() == []
     note = tasks.get(w.conn, tid)["note"]
     assert note.startswith("decode: ") and not note.startswith("decode: decode:"), note
     assert lock_holder(str(tmp_path / "work")) == ""
@@ -145,6 +151,7 @@ def test_the_fixture_artist_through_the_worker(tmp_path):
     assert "4 whole-disc releases wait for a person" in a["note"], dict(a)
     steps = [s["step"] for s in artist_task.summary(w.conn, tid)["steps"]]
     assert steps[-1] == "finish" and "check" in steps
+    assert scans() == [f"task:{tid}"]  # Navidrome is asked to look
     assert lock_holder(str(tmp_path / "work")) == ""
 
 

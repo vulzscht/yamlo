@@ -19,14 +19,14 @@ pipeline's options: accept_decode, as_is, sets, plugins, identify, plan.
 The artist's status after a run: `imported` when every album went into the
 library, `parked` when some wait in the inbox for a person. Those get their
 review cards here, and an `identify` task looks for their releases
-(cards.py).
+(cards.py). Navidrome is asked to look for new files.
 """
 
 import json
 import logging
 import os
 
-from . import cards, db, tasks
+from . import cards, db, navidrome, tasks
 from .pipeline import STEPS, Locked, Options, Pipeline, Stop, lock, lock_holder
 
 log = logging.getLogger("yamlo.artist")
@@ -144,6 +144,9 @@ def teardown(run: tasks.Run, outcome: str, step: str, note: str) -> None:
         os.unlink(lk)
     if p is not None and not p.opts.plan and outcome in ("stopped", "failed"):
         set_artist(run.conn, p.artist, f"{outcome}:{step}", note[:1000])
+    # stopped in the import or later, there are new albums too
+    if p is not None and not p.opts.plan and step not in STEPS[: STEPS.index("import")]:
+        navidrome.request_scan(run.conn, run.settings, who=_holder(run))
 
 
 tasks.kind("artist", [(s, _step(s)) for s in STEPS] + [("finish", finish)], setup=setup, teardown=teardown)
