@@ -12,7 +12,7 @@ from test_beets import OFFLINE, make_torrent
 
 from yamlo import fixtures
 from yamlo import library_files as lf
-from yamlo.pipeline import Locked, Options, Pipeline, lock, run_artist
+from yamlo.pipeline import Locked, Options, Pipeline, lock, read_held, run_artist
 from yamlo.settings import Settings
 
 TOOLS = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "flac", "wavpack", "wvunpack", "beet"))
@@ -68,6 +68,7 @@ class NoNet:
 def test_plan_writes_nothing_under_the_music_root(tmp_path):
     artist = fixtures.make(tmp_path / "music")
     before = listing(tmp_path / "music")
+    (tmp_path / "torrents").mkdir()
     out = tmp_path / "plan"
     status = run_artist(settings_for(tmp_path), str(artist), Options(plan=True), out=str(out), say=lambda m: None)
     assert listing(tmp_path / "music") == before
@@ -76,9 +77,7 @@ def test_plan_writes_nothing_under_the_music_root(tmp_path):
     stop = [r for r in rows(out / "decode.tsv")[1:] if r[3] == "stop"]
     assert [os.path.basename(r[0]) for r in stop] == ["01 One.flac"] and "Damaged" in stop[0][0]
     ops = json.load(open(out / "normalise" / "plan.json"))
-    assert sorted(os.path.basename(o["dir"]) for o in ops if o["op"] == "split") == [
-        "2001 - Image Album", "2002 - WavPack Image", "2003 - MP3 Image", "2007 - Placeholder Cue",
-    ]  # fmt: skip
+    assert not [o for o in ops if o["op"] == "split"]  # a disc in one file is never cut
     assert [r[0] for r in rows(out / "beets" / "linked.tsv")[1:]] == [str(artist / "2008 - Linked")]
     # 2004's ALACs sit beside sound FLACs; in 2005 only the twins of the
     # sound FLACs would go, the damaged one's twin stays
@@ -208,8 +207,12 @@ def test_fixture_artist_end_to_end(tmp_path):
     out = tmp_path / "work" / "Fixture Artist"
     log = open(sorted(out.glob("run-*.log"))[-1]).read()
     assert status == "ok", log[-3000:]
-    # the images were split and went to originals
-    assert (out / "normalise" / "originals" / "Fixture Artist" / "2001 - Image Album" / "image.flac").exists()
+    # no disc was cut: with no release found, each waits as it is
+    assert not (out / "normalise" / "originals" / "Fixture Artist" / "2001 - Image Album").exists()
+    held = {os.path.basename(u): h["kind"] for u, h in read_held(str(out / "beets" / "held.tsv")).items()}
+    assert held == {"2001 - Image Album": "no-match", "2002 - WavPack Image": "no-match",
+                    "2003 - MP3 Image": "cannot-play", "2007 - Placeholder Cue": "no-match"}  # fmt: skip
+    assert (tmp_path / "inbox" / "Fixture Artist" / "2001 - Image Album" / "image.flac").exists()
     # every moved file checked clean, and as many out as in
     checked = rows(out / "beets" / "check.tsv")[1:]
     assert checked and all(r[2] == "" for r in checked), checked

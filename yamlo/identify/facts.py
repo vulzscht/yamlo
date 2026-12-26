@@ -7,6 +7,8 @@ barcodes. Read-only: files are opened for reading only.
    "files": [{"p" (path under the folder), "ext", "len" (s), "sr", "samples",
               "tn", "dn", "title", "artist", "albumartist", "album", "date",
               "err" (the exception type, when mutagen could not read it)}],
+             a disc in one file is a row per track of its cue, "image" set
+             and "p" ending in "#<track>"
    "tocs": [{"on", "discid", "toc"}], "barcodes": [{"on", "barcode"}]}
 """
 
@@ -15,6 +17,7 @@ import os
 from mutagen import File as MFile
 
 from ..text import AUDIO_EXTS, SKIP_DIRS, decode_text, ext_of, junk_name, read_tags
+from ..wholes import parts
 from .toc import CATALOG, log_tocs
 
 # scans and extras: no audio, no rip log of this disc
@@ -76,4 +79,25 @@ def folder_facts(folder: str) -> dict:
                     out["barcodes"].append({"on": rel, "barcode": m.group(1)})
             elif ext in AUDIO_EXTS:
                 out["files"].append(file_facts(p, rel))
+    whole = parts.read(folder)
+    if whole is not None:
+        out["files"] = _tracks(out["files"], whole, folder)
+    return out
+
+
+def _tracks(files: list[dict], whole, folder: str) -> list[dict]:
+    images = {os.path.relpath(p.paths[0], folder): (n, p) for n, p in enumerate(whole.images, 1)}
+    many = len(images) > 1
+    out = []
+    for f in files:
+        if f["p"] not in images:
+            out.append(f)
+            continue
+        disc, p = images[f["p"]]
+        for n, sec in enumerate(p.seconds, 1):
+            who = p.performers[n - 1] or f.get("artist")
+            out.append({**f, "p": f"{f['p']}#{n:02d}", "image": True, "len": round(sec, 2), "samples": None,
+                        "tn": str(n), "dn": str(disc) if many else None, "title": p.titles[n - 1] or None,
+                        "artist": who or p.performer or None, "albumartist": p.performer or f.get("albumartist"),
+                        "album": p.album or f.get("album")})  # fmt: skip
     return out

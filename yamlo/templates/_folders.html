@@ -1,0 +1,26 @@
+{#- An artist's folders in the downloads, a line each with what the last
+    comparison knows of it, and the words around them: on the Downloads page
+    and on the artist's own. `b` is a block of bring_folders.listing. -#}
+{% macro style() %}
+<style>
+  .folders { list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; }
+  .folders li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 3px 0; overflow-wrap: anywhere; }
+  .folders .name { flex: 1 1 260px; min-width: 0; }
+  .folders .says { flex: 1 1 260px; min-width: 0; font-variant-numeric: tabular-nums; }
+</style>
+{% endmacro %}
+{% macro when(at) %}{{ at[:16]|replace("T", " ") }} UTC{% endmacro %}
+{% macro covered(b) %}{% set n = b.folders|length %}{% set done = n - b.new -%}
+{% if not n %}no folder in the downloads now{% elif n == 1 %}{{ "its only folder compared" if done else "its only folder not compared yet" }}{% elif done == n %}all {{ n }} folders compared{% else %}{{ done }} of {{ n }} folders compared{% endif %}{% if b.changed %}, {{ b.changed }} changed since{% endif %}
+{%- endmacro %}
+{% macro label(b) %}{% if not b.updated %}Compare{% elif b.new %}Compare with {{ b.new }} new folder{{ "" if b.new == 1 else "s" }}{% else %}Compare again{% endif %}{% endmacro %}
+{% macro lines(b) %}
+<ul class="folders">
+  {% for x in b.folders %}{% set seen = when(b.updated) ~ ", " ~ x.releases ~ (" release" if x.releases == 1 else " releases") %}<li><span class="name">{{ x.folder }}</span> <span class="says">
+    {%- if x.state == "not compared" %}<span class="warn">not compared yet</span>
+    {%- elif x.state == "changed" %}<span class="warn">changed since compared</span> <span class="muted">{{ seen }}</span>
+    {%- else %}<span class="ok">compared</span> <span class="muted">{{ seen }}{% if x.state == "unchecked" %}; not checked for changes yet, reload in a moment{% endif %}</span>
+    {%- endif %}</span></li>
+  {% endfor %}
+</ul>
+{% endmacro %}

@@ -65,14 +65,15 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from . import db, navidrome, review, tasks
+from . import db, links, navidrome, review, tasks
 from . import library_files as lf
 from .beets import PLUGINS
 from .media import DISC_MARK, Counts, Folder, count_check, disc_folders, map_discs, map_sequence, scramble_check
 from .net import Client, NetError, discogs_release, musicbrainz
 from .pipeline import Locked, Stop, audio_count, lock, lock_holder, make_beets, work_dir
+from .spares import Sweep
 from .text import AUDIO_EXTS, IMAGE_EXTS, ext_of, junk_name
-from .twins import remove_alac_twins
+from .wholes import parts
 from .write import WriteRefused, guarded
 
 log = logging.getLogger("yamlo.picks")
@@ -366,7 +367,7 @@ def run_import(ctx: Ctx, pl: Place, folder: str, picked: str, back=(), search_id
     """`beet import -q -I` of the folder with the picked overlay, then the
     check. cover: a cover is fetched when the import set none (before the
     check, which so covers the files it is embedded into)."""
-    remove_alac_twins(folder, os.path.join(pl.out, "alac-twins.tsv"))
+    Sweep(ctx.conn, ctx.settings, pl.artist, folder, pl.out).alac(tree=True)
     before = {d: audio_count(d) for d in leaves(folder)}
     moves_before, doubles_before = len(read_tsv(pl.moves)), len(read_tsv(pl.doubles))
     logfile = os.path.join(pl.bdir, f"import-picked-{datetime.now(UTC):%Y%m%d}.log")
@@ -881,14 +882,39 @@ IMPORTERS = {"release": release_import, "discogs": discogs_import, "bandcamp": b
              "manual": manual_import}  # fmt: skip
 
 
+def _finish_begun(ctx: Ctx, pl: Place) -> list[dict]:
+    """What a killed task had begun with whole discs of this artist, done."""
+    from .wholes import file as filing
+
+    if not os.path.isdir(os.path.join(pl.out, "wholes")):
+        return []
+    return filing.finish(ctx.conn, ctx.settings, pl, ctx.net())
+
+
+def _filed_before(ctx: Ctx, pl: Place, folder: str, begun: list[dict]) -> tuple[str, int, str] | None:
+    """The card's result when its discs went in, but the task was killed
+    before it could say so."""
+    from .wholes import file as filing
+    from .wholes import store
+
+    a = _whole_from(ctx.conn, source_root(pl, folder)[0])
+    if a is None or a["state"] != store.THERE:
+        return None
+    n, wrong = len(store.files(a)), filing.verify(a)
+    if wrong:
+        return "problems", n, "; ".join(wrong)[:600]
+    return "imported", n, f"{len(a['discs'])} discs in the library, uncut, after a task was cut short"
+
+
 def import_group(ctx: Ctx, cards: list) -> tuple[str, int, str]:
     """One group of cards (one card, or sibling disc folders picked as one
     release): (status, files, detail), the same for each card."""
     kind, value = cards[0]["kind"], cards[0]["value"]
     pl = place(ctx.settings, cards[0])
+    begun = _finish_begun(ctx, pl)
     here = [c["folder"] for c in cards if os.path.isdir(c["folder"]) and audio_files(c["folder"])]
     if not here:
-        return "gone", 0, "no audio there any more"
+        return _filed_before(ctx, pl, cards[0]["folder"], begun) or ("gone", 0, "no audio there any more")
     back: list[tuple[str, str]] = []
     target = here[0]
     if len(here) > 1:
@@ -896,7 +922,9 @@ def import_group(ctx: Ctx, cards: list) -> tuple[str, int, str]:
     moves_before = len(read_tsv(pl.moves))
 
     def moved() -> bool:
-        return any(len(r) >= 4 and under(r[2], target) for r in read_tsv(pl.moves)[moves_before:])
+        rows = [tuple(r[2:4]) for r in read_tsv(pl.moves)[moves_before:] if len(r) >= 4]
+        returned = {(dst, src) for src, dst in rows}  # moved, then taken back
+        return any(under(src, target) and (src, dst) not in returned for src, dst in rows)
 
     try:
         left = stale(ctx.beets, prior_albums(pl, [target, *here]))
@@ -906,7 +934,17 @@ def import_group(ctx: Ctx, cards: list) -> tuple[str, int, str]:
                 f"beets still lists {k} tracks of an import taken back ({a}): a person runs "
                 f"`{beet_remove(ctx.beets, a)}`, then it is imported again")  # fmt: skip
         else:
-            status, n, detail = IMPORTERS[kind](ctx, pl, target, value, back)
+            rel = parts.read(target)
+            if rel is not None:
+                from .wholes.review import whole_import
+
+                status, n, detail = whole_import(ctx, pl, rel, kind, value)
+            else:
+                # tags are written and the files moved: links get bytes of their own
+                for p in audio_files(target):
+                    if os.stat(p).st_nlink > 1:
+                        links.own_copy(p)
+                status, n, detail = IMPORTERS[kind](ctx, pl, target, value, back)
     except Exception:
         if back and not moved():
             put_back(back, pl)
@@ -1073,6 +1111,9 @@ def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugi
     c = card(conn, album_id)
     pl = place(settings, c)
     root, pairs = source_root(pl, c["folder"])
+    whole = _whole_from(conn, root)
+    if whole is not None:
+        return _undo_whole(conn, settings, whole, c, pl, root, pairs, who, apply, holder, task_id)
     latest: dict[str, list[str]] = {}
     for r in read_tsv(pl.moves):
         if len(r) >= 4 and r[1] == "item_moved" and under(r[2], root) and r[2] != root:
@@ -1133,12 +1174,7 @@ def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugi
     beets = make_beets(settings, str(settings.music_root or ""), plugins)
     out = {"album": album, "folder": root, "tracks": tracks, "extras": len(plan) - tracks,
            "cards": [], "beet_remove": beet_remove(beets, album)}  # fmt: skip
-    ids = [album_id]
-    for f in folders:
-        row = conn.execute("SELECT id FROM albums WHERE folder = ?", (f,)).fetchone()
-        if row and row["id"] not in ids:
-            ids.append(row["id"])
-    out["cards"] = ids
+    ids = out["cards"] = _cards_of(conn, album_id, folders)
     if not apply:
         out["moves"] = plan
         return out
@@ -1163,6 +1199,60 @@ def undo(conn, settings, album_id: str, who: str = "", apply: bool = True, plugi
             record(conn, i, None, "undone", row["value"] or "", tracks, f"taken back from {album}")
         tasks.event(conn, "pick undone", who, task_id, album=album, cards=ids, tracks=tracks,
                     beet_remove=out["beet_remove"])  # fmt: skip
+    finally:
+        if lk:
+            os.unlink(lk)
+    return out
+
+
+def _cards_of(conn, album_id: str, folders: list[str]) -> list[str]:
+    """The card, and the others whose disc folders were imported with it."""
+    ids = [album_id]
+    for f in folders:
+        row = conn.execute("SELECT id FROM albums WHERE folder = ?", (f,)).fetchone()
+        if row and row["id"] not in ids:
+            ids.append(row["id"])
+    return ids
+
+
+def _whole_from(conn, root: str) -> dict | None:
+    """The album the folder went into as whole discs; one taken back while
+    the task was killed before its card said so counts (`state` undone)."""
+    from .wholes import store
+
+    a = store.of_source(conn, root)
+    if a is None or a["state"] == store.THERE:
+        return a
+    return a if os.path.isdir(root) and any(audio_files(d) for d, _, _ in os.walk(root)) else None
+
+
+def _undo_whole(conn, settings, a: dict, c, pl: Place, root: str, pairs, who: str, apply: bool, holder: str | None,
+                task_id: int | None) -> dict:  # fmt: skip
+    """`undo` of a release that went in as whole discs: beets has no part in it."""
+    from .wholes import file as filing
+    from .wholes import store
+
+    n = len(store.files(a))
+    out = {"album": a["folder"], "folder": root, "tracks": n, "extras": 0, "beet_remove": "", "whole": True,
+           "cards": _cards_of(conn, c["id"], [old for _, old in pairs] or [c["folder"]])}  # fmt: skip
+    if not apply:
+        return {**out, "moves": []}
+    lk = None
+    if holder is None:
+        try:
+            lk = lock(work_dir(settings), "undo-pick", holder=f"undo:{c['id']}")
+        except Locked as e:
+            raise UndoRefused(str(e)) from None
+    try:
+        try:
+            if a["state"] == store.THERE:
+                out["extras"] = filing.take_out(conn, settings, store.public(a["id"]), who, task_id)["extras"]
+        except filing.Refused as e:
+            raise UndoRefused(str(e)) from None
+        if pairs:
+            put_back(pairs, pl)
+        for i in out["cards"]:
+            record(conn, i, None, "undone", card(conn, i)["value"] or "", n, f"taken back from {a['folder']}")
     finally:
         if lk:
             os.unlink(lk)
@@ -1222,7 +1312,8 @@ def step_undo(run: tasks.Run) -> dict:
     # planned delete on the Deletes page, instead of a command to type
     from . import deletes
 
-    out["delete"] = deletes.plan_quietly(run.conn, run.settings, "library-remove", out["album"], run.task["who"])
+    if not out.get("whole"):
+        out["delete"] = deletes.plan_quietly(run.conn, run.settings, "library-remove", out["album"], run.task["who"])
     return {k: v for k, v in out.items() if k != "moves"}
 
 

@@ -12,6 +12,7 @@ import sqlite3
 from collections import Counter
 
 from . import library, tasks
+from .wholes import store as wholes
 
 LOG_TAIL_BYTES = 6000
 # the tagger colours its output; the page shows plain text
@@ -76,7 +77,7 @@ def _task(r) -> dict:
     return d
 
 
-def name_targets(open_tasks: list[dict], settings) -> None:
+def name_targets(open_tasks: list[dict], settings, conn=None) -> None:
     """`about` on each task: what it works on, in words. The artist, the
     album's name from beets, or the last part of a folder; "" for a task
     about the whole library."""
@@ -89,7 +90,10 @@ def name_targets(open_tasks: list[dict], settings) -> None:
             t["about"] = str(a.get("artist") or "")
             if isinstance(album, int):
                 row = None
-                if beets is not None:
+                if album < 0 and conn is not None:
+                    whole = wholes.get(conn, album)
+                    row = (whole["albumartist"], whole["album"]) if whole else None
+                elif beets is not None:
                     with contextlib.suppress(sqlite3.Error):  # beets is writing: the number does
                         row = beets.execute("SELECT albumartist, album FROM albums WHERE id = ?", (album,)).fetchone()
                 t["about"] = f"{row[0]} – {row[1]}" if row else f"album {album}"
@@ -113,7 +117,7 @@ def data(conn, settings) -> dict:
                   key=lambda r: r["updated"], reverse=True)  # fmt: skip
     open_sql = "SELECT * FROM tasks WHERE state IN ('queued', 'running') ORDER BY id"
     open_tasks = [_task(t) for t in conn.execute(open_sql)]
-    name_targets(open_tasks, settings)
+    name_targets(open_tasks, settings, conn)
     running = [t for t in open_tasks if t["state"] == "running"]
     for t in running:  # only an artist's run keeps a log of its own
         artist = t["args"].get("artist", "") if t["kind"] == "artist" else ""

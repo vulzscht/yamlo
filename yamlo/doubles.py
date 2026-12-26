@@ -76,6 +76,7 @@ that import, `pressings.doubles: no`); keeping only the candidate also drops
 the library's copy, and its quarantine is planned once the import is in.
 """
 
+import contextlib
 import csv
 import hashlib
 import json
@@ -83,6 +84,7 @@ import logging
 import os
 import re
 from collections import Counter, defaultdict
+from types import SimpleNamespace
 
 from . import compare, db, deletes, picks, tasks
 from .audio import audio_hash, pcm_md5
@@ -90,6 +92,8 @@ from .beetsplug.pressings import LOSSLESS as Q_LOSSLESS
 from .beetsplug.pressings import better, quality
 from .beetsplug.pressings import describe as quality_text
 from .review import Refused
+from .text import ext_of
+from .wholes import store as wholes
 
 log = logging.getLogger("yamlo.doubles")
 
@@ -156,6 +160,44 @@ def describe(a) -> dict:
         "paths": [os.fsdecode(i.path) for i in items], "q": list(q), "quality": quality_text(q),
         "rate": rate_of(items),
     }  # fmt: skip
+
+
+EXT_FORMATS = {"flac": "FLAC", "wv": "WavPack", "ape": "APE", "wav": "WAV", "mp3": "MP3", "m4a": "AAC"}
+
+
+def describe_whole(a: dict) -> dict:
+    """An album kept as whole discs, as `describe` gives one of beets."""
+    from mediafile import MediaFile
+
+    paths, items = wholes.files(a), []
+    for p in paths:
+        with contextlib.suppress(Exception):  # one that does not read is missing in the hashes below
+            m = MediaFile(p)
+            items.append(SimpleNamespace(format=EXT_FORMATS.get(ext_of(p), m.format), bitdepth=m.bitdepth,
+                                         samplerate=m.samplerate, bitrate=m.bitrate))  # fmt: skip
+    aid, q = wholes.public(a["id"]), quality(items)
+    return {
+        "id": f"album:{aid}", "album_id": aid, "mbid": a["release_id"], "albumartist": a["albumartist"],
+        "album": a["album"], "dir": a["folder"], "tracks": wholes.summary(a)["tracks"], "whole": True,
+        "formats": ",".join(sorted({i.format for i in items})), "wave": "", "wave_folder": a["artist_folder"],
+        "intake": False, "source": "whole discs", "paths": paths, "q": list(q), "quality": quality_text(q),
+        "rate": rate_of(items),
+    }  # fmt: skip
+
+
+def copy_of(conn, lib, album_id: int | None) -> dict | None:
+    """An album of the library as `describe` gives it, whichever kind it is."""
+    if album_id is None:
+        return None
+    if wholes.is_whole(album_id):
+        a = wholes.get(conn, album_id)
+        return describe_whole(a) if a else None
+    a = lib.get_album(album_id)
+    return describe(a) if a is not None else None
+
+
+def copies_of(conn, lib, mbid: str) -> list[dict]:
+    return [describe(a) for a in _albums_of(lib, mbid)] + [describe_whole(a) for a in wholes.by_release(conn, mbid)]
 
 
 def describe_folder(folder: str, copy_id: str, card: str = "") -> dict:
@@ -262,8 +304,12 @@ def judge(ds: list[dict], annotations: dict[str, str]) -> dict:
         else:
             verdict = "different"
             n = len(set(d["hash"]) & set(keep["hash"]))
-            notes.append(f"{d['formats']} vs kept {keep['formats']}; {n} of {d['tracks']} tracks' audio also"
-                         f" in the kept copy")  # fmt: skip
+            if d.get("whole") or keep.get("whole"):
+                notes.append(f"{d['formats']} vs kept {keep['formats']}; a whole disc's audio is not compared"
+                             " with tracks")  # fmt: skip
+            else:
+                notes.append(f"{d['formats']} vs kept {keep['formats']}; {n} of {d['tracks']} tracks' audio also"
+                             f" in the kept copy")  # fmt: skip
         if d["intake"]:
             verdict, notes = "hold", notes + ["intake copy: never moved"]
         ann = {p: annotations[p] for p in d["paths"] if p in annotations}
@@ -370,11 +416,11 @@ def save(conn, mbid: str, source: str, copies: list[dict], verdict: str, keep: s
 # --- the plan --------------------------------------------------------------------------
 
 
-def groups(lib) -> dict[str, list]:
-    by = defaultdict(list)
-    for a in lib.albums("mb_albumid::.+"):
-        by[a.mb_albumid].append(a)
-    return {k: sorted(v, key=lambda a: a.id) for k, v in by.items() if len(v) > 1}
+def groups(conn, lib) -> list[str]:
+    """The releases on two or more albums."""
+    by = Counter(a.mb_albumid for a in lib.albums("mb_albumid::.+"))
+    by.update(a["release_id"] for a in wholes.all_there(conn) if a["release_id"])
+    return sorted(k for k, n in by.items() if n > 1)
 
 
 def touches(ds: list[dict], artist: str | None, library_dir: str) -> bool:
@@ -396,10 +442,10 @@ def plan(conn, settings, artist: str | None = None, annotations: str | None = No
     origins = compare.Origins(settings)
     c: Counter = Counter()
     seen = set()
-    for i, (mbid, albums) in enumerate(sorted(groups(lib).items())):
+    for i, mbid in enumerate(groups(conn, lib)):
         if i and stopping():
             raise tasks.Interrupted()
-        ds = [describe(a) for a in albums]
+        ds = copies_of(conn, lib, mbid)
         if not touches(ds, artist, library_dir):
             continue
         seen.add(mbid)
@@ -437,7 +483,7 @@ def _gone(conn, source: str, seen: set[str]) -> int:
 # --- refused picks ---------------------------------------------------------------------------
 
 
-ALBUM_IDS = re.compile(r"\balbum (\d+)\b")
+ALBUM_IDS = re.compile(r"\balbum (-?\d+)\b")
 
 
 def _refused_cards(conn, artist: str | None) -> list[dict]:
@@ -490,9 +536,9 @@ def refused_rows(conn, settings, lib, artist: str | None = None, origins=None) -
         mbid = x["mbid"]
         if not mbid:
             for aid in x["albums"]:
-                a = lib.get_album(int(aid))
-                if a is not None and a.mb_albumid:
-                    mbid = a.mb_albumid
+                a = copy_of(conn, lib, int(aid))
+                if a is not None and a["mbid"]:
+                    mbid = a["mbid"]
                     break
         if not mbid:
             c["refused picks without a release"] += 1
@@ -500,7 +546,7 @@ def refused_rows(conn, settings, lib, artist: str | None = None, origins=None) -
         cid = f"card:{x['card']}" if x["card"] else "folder:" + hashlib.md5(x["folder"].encode()).hexdigest()[:16]
         by[mbid].setdefault(cid, x)
     for mbid, cands in sorted(by.items()):
-        lib_copies = [describe(a) for a in _albums_of(lib, mbid)]
+        lib_copies = copies_of(conn, lib, mbid)
         for d in lib_copies:
             d["hash"] = hashes(d["paths"])
             d["origin"] = origins.of_paths(d["paths"])
@@ -560,6 +606,11 @@ def compare_rows(conn, settings, row_id: int | None = None, again: bool = False,
     for r in rows:
         if not again and row_id is None and compared(r):
             c["already compared"] += 1
+            continue
+        if any(x.get("whole") for x in json.loads(r["copies"] or "[]")):
+            if row_id is not None:
+                raise tasks.Stopped("a whole disc is not compared with tracks by its sound: go by the formats")
+            c["whole discs, not compared"] += 1
             continue
         copies = compare.compare(settings, json.loads(r["copies"] or "[]"), r["keep"], stopping)
         conn.execute("UPDATE doubles SET copies = ?, version = version + 1, updated = ? WHERE id = ?",
@@ -659,7 +710,7 @@ def _files(folder: str) -> list[dict]:
     return out
 
 
-def _drops(lib, row, checks: list[str]) -> list[tuple[dict, int | None, str]]:
+def _drops(conn, lib, row, checks: list[str]) -> list[tuple[dict, int | None, str]]:
     """(copy to drop, kept album id, why) for one row."""
     copies = {c["id"]: c for c in json.loads(row["copies"])}
     decision = json.loads(row["decision"] or "{}")
@@ -667,9 +718,9 @@ def _drops(lib, row, checks: list[str]) -> list[tuple[dict, int | None, str]]:
         drop = [copies[x] for x in decision.get("drop", []) if x.startswith("album:") and x in copies]
         drop_ids = {c["album_id"] for c in drop}
         kept = [int(x.split(":")[1]) for x in decision.get("keep", []) if x.startswith("album:")]
-        kept = [k for k in kept if lib.get_album(k) is not None]
+        kept = [k for k in kept if copy_of(conn, lib, k) is not None]
         if not kept:  # a kept candidate: its import is the album that stays
-            kept = [a.id for a in _albums_of(lib, row["mbid"]) if a.id not in drop_ids]
+            kept = [d["album_id"] for d in copies_of(conn, lib, row["mbid"]) if d["album_id"] not in drop_ids]
         if not kept:
             checks.append(f"double {row['id']}: the kept copy is not in the library yet"
                           + (f" (import task {decision['import_task']})" if decision.get("import_task") else "")
@@ -697,17 +748,15 @@ def plan_quarantine(conn, settings, target: str) -> dict:
     qroot = quarantine_root(settings)
     moves, brows, checks, seen = [], [], [], set()
     for row in rows:
-        for c, keep_id, why in _drops(lib, row, checks):
+        for c, keep_id, why in _drops(conn, lib, row, checks):
             aid = c["album_id"]
-            a = lib.get_album(aid)
-            if a is None:
+            d, kd = copy_of(conn, lib, aid), copy_of(conn, lib, keep_id or None)
+            if d is None:
                 checks.append(f"album {aid}: no longer in the library, skipped")
                 continue
-            d = describe(a)
-            k = lib.get_album(keep_id) if keep_id else None
             if d["intake"]:
                 checks.append(f"album {aid}: an intake copy, never moved")
-            elif k is None or keep_id == aid:
+            elif kd is None or keep_id == aid:
                 checks.append(f"album {aid}: no copy would be left, skipped")
             elif c.get("dir") and os.path.normpath(d["dir"]) != os.path.normpath(c["dir"]):
                 checks.append(f"album {aid}: changed since the doubles plan, skipped")
@@ -726,7 +775,6 @@ def plan_quarantine(conn, settings, target: str) -> dict:
                     checks.append(f"album {aid}: {dst} exists, skipped")
                     continue
                 seen.add(d["dir"])
-                kd = describe(k)
                 files = _files(d["dir"])
                 moves.append({"from": d["dir"], "to": dst, "album_id": aid, "mbid": row["mbid"], "kept_album": keep_id,
                               "kept_dir": kd["dir"], "why": why, "double": row["id"], "files": files,
@@ -745,10 +793,10 @@ def run_quarantine(conn, settings, row, plan_: dict) -> dict:
     library_dir = str(settings.library_dir or "")
     changed = []
     for m in plan_.get("moves", []):
-        a = lib.get_album(m["album_id"])
-        if a is None or os.path.normpath(describe(a)["dir"]) != os.path.normpath(m["from"]):
+        d = copy_of(conn, lib, m["album_id"])
+        if d is None or os.path.normpath(d["dir"]) != os.path.normpath(m["from"]):
             changed.append(f"album {m['album_id']} moved or gone")
-        elif lib.get_album(m["kept_album"]) is None:
+        elif copy_of(conn, lib, m["kept_album"]) is None:
             changed.append(f"kept album {m['kept_album']} gone")
         elif os.path.exists(m["to"]):
             changed.append(f"{m['to']} exists")
@@ -763,11 +811,14 @@ def run_quarantine(conn, settings, row, plan_: dict) -> dict:
     for m in plan_.get("moves", []):
         picks.makedirs_as(os.path.dirname(m["to"]))
         os.rename(m["from"], m["to"])
-        a = lib.get_album(m["album_id"])
-        with lib.transaction():
-            for i in a.items():
-                i.remove(delete=False, with_album=False)
-            a.remove(delete=False, with_items=False)
+        if wholes.is_whole(m["album_id"]):
+            wholes.set_state(conn, m["album_id"], "quarantined")
+        else:
+            a = lib.get_album(m["album_id"])
+            with lib.transaction():
+                for i in a.items():
+                    i.remove(delete=False, with_album=False)
+                a.remove(delete=False, with_items=False)
         new = not os.path.exists(logp)
         rows = [LOG_HEADER] if new else []
         rows.append([db.now(), "album", m["from"], m["to"], m["mbid"], m["album_id"], m["kept_album"],
@@ -830,10 +881,11 @@ def plan_free(conn, settings, target: str) -> dict:
     if r is None:
         return {"summary": f"{folder}: not in quarantined.tsv", "files": []}
     lib = open_library(settings)
-    kept = lib.get_album(int(r["kept_album"])) if (r.get("kept_album") or "").isdigit() else None
+    kept_id = r.get("kept_album") or ""
+    kept = copy_of(conn, lib, int(kept_id)) if kept_id.lstrip("-").isdigit() else None
     if kept is None:
         return {"summary": f"{folder}: kept album {r.get('kept_album')} is gone: the folder stays", "files": []}
-    kept_paths = [os.fsdecode(i.path) for i in kept.items() if os.path.exists(i.path)]
+    kept_paths = [p for p in kept["paths"] if os.path.exists(p)]
     have = {":".join(audio_hash(p)) for p in kept_paths}
     q = picks.audio_files(folder)
     bad = [p for p in q if ":".join(audio_hash(p)) not in have]
@@ -849,23 +901,27 @@ def plan_free(conn, settings, target: str) -> dict:
     if bad and why == "your pick":
         checks.append(f"{len(bad)} files' audio is not in the kept copy: a person chose to drop this copy")
         bad = []
-    if bad and why == "upgrade" and len(have) >= len(q):
-        checks.append(f"an upgrade: the kept copy has every track ({len(have)} for {len(q)})")
+    tracks = kept["tracks"] if kept.get("whole") and len(kept_paths) == len(kept["paths"]) else len(have)
+    gone_id, need = r.get("removed_album") or "", len(q)
+    if gone_id.startswith("-") and (disc := wholes.any_state(conn, int(gone_id))):
+        need = wholes.summary(disc)["tracks"]  # its files are whole discs
+    if bad and why == "upgrade" and tracks >= need:
+        checks.append(f"an upgrade: the kept copy has every track ({tracks} for {need})")
         bad = []
     if bad:
         return {"summary": f"{folder}: {len(bad)} of {len(q)} audio files are not in the kept copy: it stays",
-                "files": [], "checks": [f"not in the kept album {kept.id}: {p}" for p in bad[:50]]}  # fmt: skip
+                "files": [], "checks": [f"not in the kept album {kept_id}: {p}" for p in bad[:50]]}  # fmt: skip
     files = _files(folder)
     dirs = [dp for dp, _, _ in os.walk(folder)]
     p = os.path.dirname(folder)
     while p != qroot and picks.under(p, qroot):
         dirs.append(p)  # removed only when empty
         p = os.path.dirname(p)
-    checks.insert(0, f"{len(q) - len(bad)} audio files checked against the kept album {kept.id}"
-                     f" ({os.fsdecode(kept.item_dir())}); quarantined as {why or '?'}")  # fmt: skip
+    checks.insert(0, f"{len(q) - len(bad)} audio files checked against the kept album {kept_id}"
+                     f" ({kept["dir"]}); quarantined as {why or '?'}")  # fmt: skip
     gb = sum(f["size"] for f in files) / 1e9
     return {"summary": f"{folder}: {len(files)} files, {gb:.2f} GB", "files": files, "dirs": dirs, "checks": checks,
-            "folder": folder, "kept_album": kept.id}  # fmt: skip
+            "folder": folder, "kept_album": kept["album_id"]}  # fmt: skip
 
 
 def after_free(conn, settings, row, plan_: dict, result: dict) -> None:

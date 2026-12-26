@@ -35,14 +35,18 @@ from . import (
     play_web,
     queue,
     review_web,
+    spares_web,
     tasks,
     tokens,
+    workflow_web,
 )
 from . import artists as _artists  # noqa: F401  (registers the scan kind)
 from . import picks as _picks  # noqa: F401  (registers the import-picks kind)
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
 from .settings import Settings
 from .settings import load as load_settings
+from .wholes import later as _later  # noqa: F401  (registers the kinds of the whole discs, their delete too)
+from .wholes import store as wholes
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
@@ -116,12 +120,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for r in conn.execute("SELECT name, seen FROM workers ORDER BY seen DESC")
             ]
             task_counts = tasks.counts(conn)
+            whole = [wholes.summary(a) for a in wholes.all_there(conn)]
         finally:
             conn.close()
         return {
             "version": __version__,
             "time": db.now(),
-            "library": {"ok": lib.ok, "albums": lib.albums, "items": lib.items, "error": lib.error},
+            "library": {
+                "ok": lib.ok,
+                "albums": (lib.albums or 0) + len(whole),
+                "items": (lib.items or 0) + sum(a["tracks"] for a in whole),
+                "error": lib.error,
+            },
             "tasks": task_counts,
             "workers": workers,
         }
@@ -270,6 +280,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     play_web.register(app, settings, status, who)
     cleanup_web.register(app, settings, status, who)
     bring_web.register(app, settings, status, who)
+    workflow_web.register(app, settings, status, who)
+    spares_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 

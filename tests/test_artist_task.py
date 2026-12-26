@@ -139,8 +139,10 @@ def test_the_fixture_artist_through_the_worker(tmp_path):
     log = open(sorted((tmp_path / "work" / "Fixture Artist").glob("run-*.log"))[-1]).read()
     assert out == "done", log[-3000:]
     a = artist_row(w, "Fixture Artist")
-    # the hard-linked album stays where it is; nothing went to the inbox
-    assert a["status"] == "imported" and "1 audio files still in the folder" in a["note"], dict(a)
+    # the hard-linked album stays where it is; the discs in one file, of which
+    # nothing says what release they are, wait for a person
+    assert a["status"] == "parked" and "1 audio files still in the folder" in a["note"], dict(a)
+    assert "4 whole-disc releases wait for a person" in a["note"], dict(a)
     steps = [s["step"] for s in artist_task.summary(w.conn, tid)["steps"]]
     assert steps[-1] == "finish" and "check" in steps
     assert lock_holder(str(tmp_path / "work")) == ""

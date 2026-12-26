@@ -53,6 +53,7 @@ from .audio import audio_hash
 from .picks import read_tsv, under
 from .pipeline import work_dir
 from .text import AUDIO_EXTS, ext_of
+from .wholes import store as wholes
 
 KIND = "audit"
 SCHEDULE_MINUTES = 24 * 60
@@ -104,6 +105,7 @@ class Shared:
         self.albums: dict[int, dict] = {}
         self.by_mbid: dict[str, int] = {}
         self._beets()
+        self._wholes(conn)
         self.deleted = self._deleted(conn)
         self.quarantine = [(r[2], r[3]) for r in read_tsv(os.path.join(self.work, "doubles", "quarantined.tsv"))
                            if len(r) >= 4 and r[1] == "album"]  # fmt: skip
@@ -151,6 +153,22 @@ class Shared:
         finally:
             b.close()
 
+    def _wholes(self, conn) -> None:
+        """The albums kept as whole discs: a file is an item, with an id no
+        item of beets has."""
+        n = 0
+        for a in wholes.all_there(conn):
+            aid = wholes.public(a["id"])
+            self.albums[aid] = {"id": aid, "album": a["album"], "albumartist": a["albumartist"], "year": a["year"]}
+            if a["release_id"]:
+                self.by_mbid.setdefault(a["release_id"], aid)
+            for p in wholes.files(a):
+                n -= 1
+                it = self.items[n] = {"id": n, "album": aid, "path": p}
+                self.by_path[p] = n
+                self.by_dir[os.path.dirname(p)].append(n)
+                self.by_album[aid].append(it)
+
     def _deleted(self, conn) -> dict[str, dict]:
         out = {}
         for r in conn.execute("SELECT id, kind, plan, ran_by, ran_at FROM deletes WHERE state = 'ran'"):
@@ -193,7 +211,7 @@ def _twins(paths: list[str]) -> tuple[set[str], dict[str, str], dict[str, str]]:
     rows = [r for p in paths for r in read_tsv(p) if len(r) >= 4]
     swaps = [r for r in rows if r[1] == "swapped"]
     md5 = {r[2]: r[4].removeprefix("MD5=").strip().lower() for r in swaps if len(r) > 4 and r[4].startswith("MD5=")}
-    return {r[2] for r in rows if r[1] == "deleted"}, {r[2]: r[3] for r in swaps}, md5
+    return {r[2] for r in rows if r[1] in ("deleted", "marked")}, {r[2]: r[3] for r in swaps}, md5
 
 
 def artists(settings) -> list[str]:

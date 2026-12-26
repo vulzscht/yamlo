@@ -10,15 +10,17 @@ yamlo does what beets alone does not:
   (MusicBrainz and Discogs), then the edition, from the rip's own evidence
   (Disc ID, barcode, catalogue number, track lengths);
 - matches multi-disc and box releases disc by medium, never across media;
-- splits disc images in their own codec, and checks every write against the
-  audio's hash;
+- keeps a disc in one file whole, with a new cue sheet, and never cuts it on
+  its own; checks every write against the audio's hash;
+- finds spare lossy copies beside a FLAC, and lossless files made from an MP3;
 - keeps a review queue for what it cannot decide, a cover review, a doubles
   view, and undo for every import;
-- never deletes on its own: a person runs every delete.
+- never deletes on its own, but for a spare copy beside a sound FLAC of the
+  same track (listed): a person runs every delete.
 
 **Status: phase 2, in progress.** The library work runs as a package
-(`yamlo artist <folder>`: decode, normalise, ALAC twins, manifest, the
-tagger, identify, check, extras, torrents, park, tidy) and as a worker task,
+(`yamlo artist <folder>`: decode, spectrum, normalise, spare copies, manifest,
+the tagger, identify, whole discs, check, extras, torrents, park, tidy) and as a worker task,
 one step at a time. The Review page (`/review`) shows each album the tagger
 did not take with its verdict and candidates (an import makes the cards of
 what it parked and looks up their releases); a person picks there, and the
@@ -43,7 +45,7 @@ minutes of a track, cached in /tmp); a
 person keeps one or all, and the quarantine of the rest is a delete a
 person runs on `/deletes`.
 The Library page (`/library`)
-searches beets' library and re-matches an album to another release in place
+searches the library and re-matches an album to another release in place
 (the track diff first; extras kept with it, audio checked after). With no
 search it lists the re-match candidates: albums without a release, and the
 suspects of a check of every matched album against its release (a track
@@ -62,18 +64,49 @@ that way, another one is needed) or they differ (the file went bad here, the
 same torrent fixes it). It links the page each torrent came from. What the
 person takes of it becomes a delete a person runs on `/deletes`.
 
-The Downloads page (`/downloads`) holds the releases of the downloads folder
-against an artist's old folder and the library, track by track: the same
-audio, or the same title and a length within four seconds; the tracks of a
-disc image count by its cue sheet. Copies of one album among the downloads
-stand together, held against each other by their sound: whether they are the
-same master, and how much dynamic range each has. One of them is ticked. A
-person picks what to bring in and which
-old releases to drop. What comes in is hard links, so it takes no space and
-the torrents go on seeding: the import splits an image straight from its
-link, and gives a separate track its own copy just before it tags it. An old
-release that is dropped is set aside first; its delete is planned once the
+The Workflow page (`/workflow`) draws the import from a download to an album
+in the music server, step by step, with the two ways a release can go: one
+file per track, or one file per disc with a cue sheet, which is never cut.
+A box opens the page where its step is done or seen, where there is one.
+
+The Downloads page (`/downloads`) stands by artist: a block with all of the
+artist's downloads folders, and one button that compares them together. Each
+folder's line says when it was compared and how many releases it has, that
+files came or went in it since, or that no comparison covered it yet; artists
+with something left to compare come first, and folders without an artist wait
+at the bottom for one. To see a change, the page looks at the times of the
+directories only, never at the files, and waits two seconds at most.
+
+A comparison holds the releases of those folders against the artist's old
+folder and the library, track by track: the same audio, or the same title and
+a length within four seconds; the tracks of a disc image count by its cue
+sheet. Copies of one album among the downloads stand together, held against
+each other by their sound: whether they are the same master, and how much
+dynamic range each has. One of them is ticked. A person picks what to bring in
+and which old releases to drop. What comes in is hard links, so it takes no
+space and the torrents go on seeding: the import files a disc image as the link
+it is, and gives a separate track its own copy just before it tags it. An
+old release that is dropped is set aside first; its delete is planned once the
 artist is imported, and a person runs it on `/deletes`.
+
+Whole discs: a release kept as one file per disc never goes through beets. Its
+release is found by the rip log, the cue sheet, the track lengths and the
+scans, and only one sure match is taken. The disc is hard-linked into the
+library with one new UTF-8 cue sheet and a cover, so the music server must read
+cue sheets, and yamlo keeps the track list in its own database. The Library
+page shows such an album beside those of beets; it can be re-matched (the cue
+sheets are made anew, the discs are not written to), taken back to the inbox,
+or planned for a delete that leaves the downloads alone. What is not sure, or
+cannot play from one file (an MP3 image), waits in Review, where a person picks
+the release or has the disc cut into tracks.
+
+The Skipped files page (`/skipped`) lists the spare copies: an ALAC, MP3 or
+other lossy file beside a sound FLAC of the same track. One that came from a
+torrent, or may have, is marked and left out of every import until a person
+unmarks it; any other is removed by the import and listed with the FLAC that
+stayed. A lossless file whose spectrum ends in a sharp cut-off, as an MP3's
+does, sends its release to Review with a spectrogram (44.1 and 48 kHz files of
+a minute or more); nothing is deleted for it.
 
 The Just play page (`/play`) is the short way: a folder of the downloads or
 of an artist goes into the music server as it is, with no tagging and no

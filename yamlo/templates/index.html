@@ -32,7 +32,8 @@
   "<a href='/queue'>Queue</a>: new artist folders are scanned in and run one artist at a time (identify, tag, import). An artist that stops waits there with the reason.",
   "<a href='/downloads'>Downloads</a>: bring finished downloads into an artist's folder as hard links, and drop the old releases they replace.",
   "<a href='/cleanup'>Clean-up</a>: before a stopped artist runs again, what can go: files the downloads have too, and broken ones.",
-  "<a href='/review'>Review</a>: the albums the tagger did not take. Pick a release for each (or none, or by hand), then import the picked ones.",
+  "<a href='/skipped'>Skipped files</a>: spare copies beside a FLAC, left out of the import or removed by it.",
+  "<a href='/review'>Review</a>: the albums that had no sure release. Pick a release for each (or none, or by hand), then import the picked ones.",
   "<a href='/library'>Library</a>: check every album against its release; re-match the suspects and the albums imported as-is.",
   "<a href='/split-albums'>Split albums</a>: give each album a folder of its own and one album artist.",
   "<a href='/doubles'>Doubles</a>: where one release is in the library twice, keep one copy (or both, if they differ).",
@@ -41,7 +42,7 @@
   "<a href='/navidrome'>Navidrome</a>: scan after changes; see where missing files went.",
   "<a href='/play'>Just play</a>: a folder in the music server as it is, with no tagging and no review.",
   "<a href='/audit'>Audit</a>: where every imported file of each artist is now, and what disagrees."],
-  note="Nothing is deleted except from Deletes, by a person.", title="How yamlo works") }}
+  note="A delete runs only from Deletes, by a person. The one exception: an import removes a spare copy beside a sound FLAC, and Skipped files lists it.", title="How yamlo works") }}
   <dl>
     <dt>Albums</dt>
     {% if s.library.ok %}
@@ -61,6 +62,7 @@
       <dd class="bad">never seen</dd>
     {% endif %}
   </dl>
+  <p><a href="/workflow">Workflow</a>: how a download becomes an album of the library, step by step</p>
   <p><a href="/queue">Queue</a>: the artists, what runs, what stopped</p>
   <p><a href="/downloads">Downloads</a>: what the downloads have that an artist lacks: bring it in as links, drop the old releases it replaces</p>
   <p><a href="/cleanup">Clean-up</a>: spare copies and broken files of the artists that wait, and where their torrents came from</p>
@@ -71,7 +73,7 @@
   <p><a href="/navidrome">Navidrome</a>: scans, missing files and where they went, stars and plays on what is about to move</p>
   <p><a href="/covers">Covers</a>: odd covers first; replace from the album's scans or the Cover Art Archive, or clear</p>
   <p><a href="/doubles">Doubles</a>: one release on two or more albums, and picks refused as already in the library</p>
-  <p><a href="/library">Library</a>: search the albums beets has; re-match one to another release</p>
+  <p><a href="/library">Library</a>: search the albums; re-match one to another release</p>
   <p><a href="/split-albums">Split albums</a>: folders a music server shows as several albums</p>
   <p><a href="/deletes">Deletes</a>: what would go, with its list; a person runs each</p>
   <footer class="muted">{{ s.time }} UTC · <a href="/api/v1/status">status as JSON</a> · <a href="/api/v1/docs">API</a></footer>

@@ -107,11 +107,12 @@ def _hash_row(path: str) -> list:
     return [path, os.path.getsize(path), kind, h]
 
 
-def manifest(paths: list[str], out_path: str, workers: int = 4) -> int:
+def manifest(paths: list[str], out_path: str, workers: int = 4, name=lambda p: p) -> int:
     """Hash every path into the manifest (TSV: path, size, kind, hash),
-    keeping the rows of other paths already there. Returns the row count."""
+    keeping the rows of other paths already there. Returns the row count.
+    `name`: the path a file's row goes under, when that is not where it is."""
     keep = []
-    new = set(paths)
+    new = {name(p) for p in paths}
     if os.path.exists(out_path):
         with open(out_path, encoding="utf-8") as fh:
             keep = [r for r in csv.reader(fh, delimiter="\t") if r and r[0] != "path" and r[0] not in new]
@@ -121,8 +122,8 @@ def manifest(paths: list[str], out_path: str, workers: int = 4) -> int:
         w.writerow(["path", "size", "kind", "hash"])
         w.writerows(keep)
         n = len(keep)
-        for row in ex.map(_hash_row, sorted(new)):
-            w.writerow(row)
+        for row in ex.map(_hash_row, sorted(set(paths))):
+            w.writerow([name(row[0]), *row[1:]])
             n += 1
     os.replace(out_path + ".new", out_path)
     return n
@@ -178,14 +179,18 @@ def check_one(src: str, dst: str, want_kind: str | None, want: str | None) -> li
     return problems
 
 
-def check(manifest_path: str, moves_path: str, out_path: str, workers: int = 4) -> list[tuple[str, str, str]]:
+def check(manifest_path: str, moves_path: str, out_path: str, workers: int = 4, moved: dict[str, str] | None = None,
+          name=lambda p: p) -> list[tuple[str, str, str]]:  # fmt: skip
     """Every moved file against the manifest; check.tsv lists each with its
-    problems ("" when none)."""
+    problems ("" when none). `moved`: the moves, when not all of the log's;
+    `name`: the path a source had when the manifest was written."""
     man = read_manifest(manifest_path)
-    moved = read_moves(moves_path)
+    moved = read_moves(moves_path) if moved is None else moved
     rows = []
     with cf.ThreadPoolExecutor(workers) as ex:
-        futs = {ex.submit(check_one, s, d, *man.get(s, (None, None))): s for s, d in moved.items()}
+        futs = {
+            ex.submit(check_one, s, d, *(man.get(s) or man.get(name(s)) or (None, None))): s for s, d in moved.items()
+        }
         for f in cf.as_completed(futs):
             s = futs[f]
             rows.append((s, moved[s], "; ".join(f.result())))
