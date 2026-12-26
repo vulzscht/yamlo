@@ -40,6 +40,7 @@ from . import (
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
     play,
+    play_over,  # noqa: F401  (registers its delete kind)
     rematch,  # noqa: F401  (registers the rematch kind)
     split_pair,  # noqa: F401  (registers the split-pair kind)
     splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)

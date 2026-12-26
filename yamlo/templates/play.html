@@ -37,7 +37,8 @@
   "Titles and artists come from the cue sheets and the tags, as they are.",
   "<b>Album artist</b> puts all disc images of a folder under one name; each track keeps its own credit. Leave it empty for the names as credited. Separate tracks keep the artist in their tags.",
   "Or put an empty file named <b>" ~ marker ~ "</b> in a folder: it is picked up within half an hour.",
-  "<b>Take out</b> plans a delete, which you run on <a href='/deletes'>Deletes</a>. The original files stay. Take a folder out before you import it properly."],
+  "<b>Take out</b> plans a delete, which you run on <a href='/deletes'>Deletes</a>. The original files stay. Take a folder out before you import it properly.",
+  "<b>Drop the split copies</b> plans a delete too: the albums of the library that are the same discs as the images here, split into tracks. The plan says which image each one plays from, and what stays."],
   note="Nothing changes in the source folder.") }}
   {% if not configured %}<p class="bad">No play folder: set YAMLO_PLAY_DIR.</p>{% else %}
   <h2>In the play library</h2>
@@ -51,7 +52,7 @@
       <td>{{ r.tracks }}</td><td>{{ r.images }}</td>
       <td class="{{ 'warn' if r.no_cover else 'ok' }}">{% if r.no_cover %}<details><summary>{{ r.no_cover|length }} of {{ r.folders }} without</summary>{% for x in r.no_cover %}{{ x }}<br>{% endfor %}</details>{% else %}all{% endif %}</td>
       <td>{% if r.notes %}<details><summary>{{ r.notes|length }}</summary>{% for x in r.notes %}{{ x }}<br>{% endfor %}</details>{% endif %}</td>
-      <td class="nowrap"><button data-play="{{ r.source }}">refresh</button> <button data-out="{{ r.name }}">take out</button></td>
+      <td class="nowrap"><button data-play="{{ r.source }}">refresh</button> <button data-out="{{ r.name }}">take out</button>{% if r.images %} <button data-over="{{ r.name }}">drop the split copies</button>{% endif %}</td>
     </tr>
     {% endfor %}
   </table>
@@ -97,13 +98,15 @@
     e.preventDefault();
     play({ source: f.dataset.play, album_artist: f.elements.artist.value });
   });
-  document.querySelectorAll("button[data-out]").forEach(b => b.onclick = async () => {
-    const task = await post("/api/v1/deletes/plan", { kind: "play-remove", target: b.dataset.out });
+  async function plan(kind, target) {
+    const task = await post("/api/v1/deletes/plan", { kind, target });
     if (!task) return;
     say(`planning (task ${task})`);
     const t = await wait(task);
-    if (t.state === "done") location.href = "/deletes"; else say(t.error || t.note || t.state, true);
-  });
+    if (t.state === "done") location.href = `/deletes?task=${task}`; else say(t.error || t.note || t.state, true);
+  }
+  document.querySelectorAll("button[data-out]").forEach(b => b.onclick = () => plan("play-remove", b.dataset.out));
+  document.querySelectorAll("button[data-over]").forEach(b => b.onclick = () => plan("{{ over }}", b.dataset.over));
 </script>
 </body>
 </html>
