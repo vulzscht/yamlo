@@ -1,6 +1,10 @@
 """The folders of the downloads, artist by artist, and what a comparison
 covered of them.
 
+The artists are the known ones: a list the operator gives (`yamlo
+known-artists`), since the queue also holds folders that are a genre or a pile
+to sort, and whoever was compared by hand. Without a list, all of the queue.
+
 An artist's folders are those the last comparison took in, those added by
 hand, and those whose name holds the artist's. Each is one of:
 
@@ -17,13 +21,14 @@ directory changed after it."""
 
 import json
 import os
+import re
 import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 
-from . import bring
+from . import bring, tasks
 
 KEEP = 60.0  # seconds a stamp counts as fresh
 BUDGET = 2.0  # seconds a page waits for stamps
@@ -63,16 +68,38 @@ class Stamps:
         return out
 
 
+KNOWN = "known_artists"  # the setting
+
+
+def known(conn) -> list[str]:
+    return json.loads(tasks.setting(conn, KNOWN, "[]"))
+
+
 def names(conn, settings) -> list[str]:
-    """The artists there are: in the queue, or compared by hand."""
-    rows = conn.execute("SELECT name FROM artists UNION SELECT artist FROM brings ORDER BY 1")
-    return [r[0] for r in rows if bring.good_name(settings, r[0])]
+    """The artists there are: the known ones, each by the name of its folder
+    when it has one, and those compared by hand. No list: all of the queue."""
+    queue = [r[0] for r in conn.execute("SELECT name FROM artists ORDER BY name")]
+    by_hand = [r[0] for r in conn.execute("SELECT artist FROM brings")]
+    listed = {bring.norm(n): n for n in reversed(known(conn))}
+    if listed:
+        queue = [n for n in queue if not re.search(r" \(\d+\)$", n)]  # a second folder of an artist
+        have = {bring.norm(n) for n in queue}
+        queue = [n for n in queue if bring.norm(n) in listed] + [n for k, n in listed.items() if k not in have]
+    return sorted(n for n in {*queue, *by_hand} if bring.good_name(settings, n))
 
 
 def by_name(artists: list[str], folders: list[str]) -> dict[str, str]:
-    """The artist each folder's name holds, the longest one; '' for none."""
-    keys = sorted(((bring.norm(n), n) for n in artists if len(bring.norm(n)) > 2), key=lambda k: -len(k[0]))
-    return {f: next((n for k, n in keys if k in bring.norm(f)), "") for f in folders}
+    """The artist each folder's name holds: one at its start before one
+    further on, then the longest; '' for none."""
+    keys = [(len(bring.norm(n)), n) for n in artists if len(bring.norm(n)) > 2]
+    keys.sort(key=lambda k: -k[0])  # stable: of two names alike the first
+    out = {}
+    for f in folders:
+        text = bring.norm(f)
+        found = [(bring.holds(f, n), size, n) for size, n in keys if bring.norm(n) in text]
+        best = max(found, key=lambda x: x[:2], default=(0, 0, ""))
+        out[f] = best[2] if best[0] else ""
+    return out
 
 
 def _stored(conn) -> dict[str, dict]:
@@ -130,7 +157,7 @@ def listing(conn, settings, stamps: Stamps, comparing: set[str] = frozenset(), o
     got = stamps.get(want)
     blocks = []
     for a, fs in theirs.items():
-        row, key = rows.get(a, NONE), bring.norm(a)
+        row = rows.get(a, NONE)
         if not fs and not row["updated"] and only is None:
             continue
         lines = [{"folder": f, "state": _state(row, f, got.get(os.path.join(down, f))),
@@ -141,7 +168,7 @@ def listing(conn, settings, stamps: Stamps, comparing: set[str] = frozenset(), o
             "artist": a, "updated": row["updated"], "summary": row["summary"], "folders": lines,
             "new": states["not compared"], "changed": states["changed"],
             # what a comparison would not find by the artist's name
-            "also": [f for f in fs if not key or key not in bring.norm(f)], "comparing": a in comparing,
+            "also": [f for f in fs if not bring.holds(f, a)], "comparing": a in comparing,
         })  # fmt: skip
     blocks.sort(key=lambda b: (not (b["new"] or b["changed"]), b["artist"].casefold(), b["artist"]))
     held = {f for fs in theirs.values() for f in fs}

@@ -73,11 +73,33 @@ def aside_dir(settings, artist: str) -> str:
     return os.path.join(work_dir(settings), artist, "replaced")
 
 
+def _plain(text: str) -> str:
+    t = unicodedata.normalize("NFKD", text or "").casefold().replace("&", " and ")
+    return re.sub(r"\(.*?\)|\[.*?\]", " ", t).strip() or t
+
+
 def norm(text: str) -> str:
     """What is left of a title or a name to compare: letters and digits."""
-    t = unicodedata.normalize("NFKD", text or "").casefold().replace("&", "and")
-    t = re.sub(r"\(.*?\)|\[.*?\]", "", t).strip() or t
-    return "".join(c for c in t if c.isalnum())
+    return "".join(c for c in _plain(text) if c.isalnum())
+
+
+def holds(folder: str, artist: str) -> int:
+    """Whether a folder's name holds the artist's as whole words ("rem" is not
+    in "Rematch"): 2 at its start, 1 further on, 0 not at all."""
+    want = norm(artist)
+    text = "".join(c for c in _plain(folder) if not unicodedata.combining(c))
+    words = [w for w in re.findall(r"\d+|[^\W\d_]+", text) if norm(w)]
+    if not want or want not in "".join(words):
+        return 0
+    for i in range(len(words)):
+        run = ""
+        for w in words[i:]:
+            run += w
+            if run == want:
+                return 1 if i and words[:i] != ["the"] else 2
+            if not want.startswith(run):
+                break
+    return 0
 
 
 def title_key(title: str) -> str:
@@ -305,14 +327,14 @@ def tops(settings, artist: str, also: list[str]) -> list[str]:
     named after them, sharing a file (name and size) with their folder, or
     added by hand."""
     down = downloads(settings)
-    want, mine = norm(artist), set()
+    mine = set()
     top = cleanup.artist_dir(settings, artist)
     if os.path.isdir(top):
         mine = {(os.path.basename(p), st.st_size) for p, st in cleanup.files_of(top).items() if cleanup._is_audio(p)}
     out = []
     for name in top_folders(settings):
         path = os.path.join(down, name)
-        found = name in also or (want and want in norm(name))
+        found = name in also or holds(name, artist) > 0
         if not found and mine:
             found = any((os.path.basename(p), st.st_size) in mine for p, st in cleanup.files_of(path).items())
         if found:

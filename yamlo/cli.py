@@ -1,7 +1,9 @@
 """yamlo web | worker | migrate | task <kind> | fixtures <dir> | artist <folder> |
-import-tracker <dir> | import-review <dir> | import-covers <fixed.tsv> | import-doubles <dir>"""
+import-tracker <dir> | import-review <dir> | import-covers <fixed.tsv> | import-doubles <dir> |
+known-artists <file>"""
 
 import argparse
+import contextlib
 import json
 import logging
 import sys
@@ -9,6 +11,7 @@ import sys
 from . import (
     artist_task,  # noqa: F401  (registers the artist kind)
     artists,  # noqa: F401  (registers the scan kind)
+    bring_folders,
     covers,  # noqa: F401  (registers the covers-scan and cover-apply kinds)
     db,
     deletes,  # noqa: F401  (registers the delete kinds)
@@ -57,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("import-doubles", help="an earlier tool's doubles state (quarantined.tsv, resolve.tsv)")
     d.add_argument("work_dir", help="the folder with doubles/quarantined.tsv, resolve.tsv and doubles.tsv")
     d.add_argument("--apply", action="store_true", help="write; without it, only the counts")
+    k = sub.add_parser("known-artists", help="the artists the Downloads page sorts the folders by, one name a line")
+    k.add_argument("file", help="replaces the list there is; - reads the standard input")
     t = sub.add_parser("task", help="queues a task")
     t.add_argument("kind", choices=sorted(tasks.KINDS))
     t.add_argument("--args", default="{}", help="JSON arguments")
@@ -113,6 +118,16 @@ def main(argv: list[str] | None = None) -> int:
         for k, v in counts.items():
             print(f"{k}\t{v}")
         print("written" if args.apply else "dry run: nothing written (--apply writes)")
+        return 0
+    if args.cmd == "known-artists":
+        with contextlib.nullcontext(sys.stdin) if args.file == "-" else open(args.file, encoding="utf-8") as fh:
+            names = sorted({line.strip() for line in fh} - {""})
+        if not names:
+            print("no names in it: the list stays as it was", file=sys.stderr)
+            return 1
+        conn = db.open_db(settings.app_db)
+        tasks.set_setting(conn, bring_folders.KNOWN, json.dumps(names, ensure_ascii=False), "cli")
+        print(f"{len(names)} known artists")
         return 0
     if args.cmd == "task":
         conn = db.open_db(settings.app_db)
