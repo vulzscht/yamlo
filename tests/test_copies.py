@@ -37,7 +37,11 @@ def compared(monkeypatch, *releases, library=(), here=(), cache=None):
 
     monkeypatch.setattr(sound, "passage", passage)
     monkeypatch.setattr(sound, "dynamic_range", lambda path, at, seconds: files[path]["dr"])
-    said, taken = copies.compare(list(releases), lambda t: t["title"] in library, set(here), cache or copies.Cache())
+    # the library: titles, or titles with the folders that have them
+    places = library if isinstance(library, dict) else {t: {0} for t in library}
+    said, taken = copies.compare(
+        list(releases), lambda t: places.get(t["title"], ()), set(here), cache or copies.Cache()
+    )
     return said, sorted(taken), asked
 
 
@@ -101,6 +105,36 @@ def test_a_set_with_a_disc_of_its_own_comes_in_too(monkeypatch):
         monkeypatch, box, release("CD", *SONGS), release("Live", *[(t[4:], n) for t, n in second])
     )
     assert taken == [1, 2] and [c["than"] for c in said[0]] == [1, 2]
+
+
+def test_a_box_stands_for_no_album_there_is_on_its_own(monkeypatch):
+    live = [("Live one", 300), ("Live two", 290), ("Live three", 280)]
+    cd, concert = release("CD", *SONGS, dr=9), release("Live", *live, dr=9)
+    own = [("CD3/Only here", 100), ("CD3/Nor there", 110), ("CD3/Or there", 120)]
+    both = [*[(f"CD1/{t}", n) for t, n in SONGS], *[(f"CD2/{t}", n) for t, n in live]]
+    box = release("Box", *both, *own)
+    # it comes in for its third disc and sounds better: the two albums come in too
+    assert compared(monkeypatch, box, cd, concert)[1] == [0, 1, 2]
+    # one album with more discs is not a box: it has the album
+    assert compared(monkeypatch, box, cd)[1] == [0]
+    # brought in before, or in the library
+    assert compared(monkeypatch, release("Box", *both), cd, concert, here=[0])[1] == [0, 1, 2]
+    there = {t: {"box"} for t, _ in [*SONGS, *live]}
+    said, taken, _ = compared(monkeypatch, cd, release("CD again", *SONGS, dr=9), concert, library=there)
+    assert taken == [0, 2] and said[0][0]["boxed"]
+    # each in a folder of its own, or one of them: that one is not needed
+    apart = {**{t: {"a"} for t, _ in SONGS}, **{t: {"b"} for t, _ in live}}
+    assert compared(monkeypatch, cd, concert, library=apart)[1] == []
+    assert compared(monkeypatch, cd, concert, library={t: {"box", "a"} if t in dict(SONGS) else p
+                                                       for t, p in there.items()})[1] == [1]  # fmt: skip
+
+
+def test_a_concert_that_shares_only_songs_comes_in(monkeypatch):
+    # the second joins the other two, which have little in common; and it has less range
+    songs = [(f"Song {c}", 200 + 7 * i) for i, c in enumerate("abcdefghijklmno")]
+    first, middle, last = songs[:8], songs[3:11], songs[6:14]
+    full = release("Best", *first), release("Chain", *middle, dr=7), release("Worst", *last, dr=6)
+    assert compared(monkeypatch, *full)[1] in ([0, 2], [0, 1, 2])
 
 
 def test_one_concert_cut_into_other_discs(monkeypatch):

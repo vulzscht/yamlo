@@ -5,6 +5,8 @@ an artist lacks, bringing them in as hard links, and giving up old ones.
                                               comparison covered of them
                                               (bring_folders.py); one artist compared
   GET  /api/v1/downloads, /api/v1/downloads/{artist}   the same, as JSON
+  POST /api/v1/downloads                      {"every": bool}: tick every pressing,
+                                              or one copy of each album
   POST /api/v1/downloads/{artist}/compare     {"also"?: folders of the
                                               downloads to count in}: reads only
   POST /api/v1/downloads/{artist}/bring       {"bring": [...], "drop": [...]}
@@ -32,6 +34,10 @@ class CompareBody(BaseModel):
     also: list[str] = Field([], max_length=5000)
 
 
+class ChoiceBody(BaseModel):
+    every: bool
+
+
 class BringBody(BaseModel):
     bring: list[str] = Field([], max_length=5000)
     drop: list[str] = Field([], max_length=5000)
@@ -43,7 +49,8 @@ class BackBody(BaseModel):
 
 def _albums(new: list[dict]) -> list[dict]:
     """The releases for the page: the copies of one album together, the one
-    that is ticked first; sets of several albums at the end."""
+    that is ticked first; sets of several albums at the end. `none`: no copy
+    of the album is ticked, brought in or in the library as an album."""
     groups, sets = {}, []
     for i, r in enumerate(new):
         ids = {c["album"] for c in r.get("copies", [])}
@@ -53,8 +60,12 @@ def _albums(new: list[dict]) -> list[dict]:
             groups.setdefault(min(ids, default=f"-{i}"), []).append(i)
     out = [sorted(g, key=lambda i: (not (new[i]["here"] or new[i]["pick"]), i)) for g in groups.values()]
     out.sort(key=lambda g: len(g) == 1)
-    return [{"title": "copies", "rows": g} for g in out if len(g) > 1] + [
-        {"title": title, "rows": rows} for title, rows in (
+
+    def none(g: list[int]) -> bool:
+        return not any(new[i]["here"] or new[i]["pick"] or any(c["shelf"] for c in new[i]["copies"]) for i in g)
+
+    return [{"title": "copies", "rows": g, "none": none(g)} for g in out if len(g) > 1] + [
+        {"title": title, "rows": rows, "none": False} for title, rows in (
             ("sets", sets), ("single", [g[0] for g in out if len(g) == 1])) if rows]  # fmt: skip
 
 
@@ -67,7 +78,7 @@ def _said(new: list[dict], i: int) -> dict:
         if c["range"] is not None:
             ranges.append(c["range"])
         if c["shelf"]:
-            lines.append(("ok", "in the library", ""))
+            lines.append(("ok", "in the library, inside a box" if c.get("boxed") else "in the library", ""))
         if c["copies"] < 2 or c["than"] == i:
             continue
         than = new[c["than"]]["folder"]
@@ -111,14 +122,20 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     def listing(c) -> dict:
         if not bring.configured(settings):
-            return {"configured": False, "by_artist": [], "no_artist": [], "folders": [], "artists": [],
+            return {"configured": False, "every": False, "by_artist": [], "no_artist": [], "folders": [], "artists": [],
                     "compared": [], "open": []}  # fmt: skip
         waiting = open_tasks(c)
         out = bring_folders.listing(c, settings, stamps, comparing(waiting))
         done = [
             {"artist": b["artist"], "updated": b["updated"], **b["summary"]} for b in out["by_artist"] if b["summary"]
         ]
-        return {"configured": True, **out, "compared": sorted(done, key=lambda d: d["artist"]), "open": waiting}
+        return {
+            "configured": True,
+            "every": bool(tasks.setting(c, bring.EVERY)),
+            **out,
+            "compared": sorted(done, key=lambda d: d["artist"]),
+            "open": waiting,
+        }
 
     def one(c, artist: str) -> dict:
         known(artist)
@@ -129,6 +146,7 @@ def register(app: FastAPI, settings, status, who) -> None:
             "artist": artist, "status": bring.status_of(c, artist), "target": bring.folder_for(c, settings, artist),
             "ran_before": bring.ran_before(c, settings, artist), "aside": bring.aside(settings, artist),
             "also": json.loads(r["also"]) if r else [], "updated": r["updated"] if compared else "",
+            "every": bool(tasks.setting(c, bring.EVERY)),
             "summary": json.loads(r["summary"]) if compared else None,
             "result": json.loads(r["result"]) if compared else None, "open": waiting,
             "block": block, "spares": dict(Counter(r["state"] for r in spares.rows(c, artist))),
@@ -178,10 +196,12 @@ def register(app: FastAPI, settings, status, who) -> None:
         list of all. In `result`, `new`: releases of the downloads, `fresh`
         the titles neither the old folder nor the library has, `adds` whether
         that makes it worth having beside the old folder, `pick` the one copy
-        of each album to take, `unsplit` whether it has a disc image the import
+        of each album to take, `every` whether to take it when every pressing is
+        wanted (`every` beside `result`: the person's choice), `unsplit` whether it has a disc image the import
         can neither play whole nor cut (never picked), `copies` its discs against the copies in other
         releases: dynamic range in dB, whether `than` (a number in `new`) is
-        the same master, seconds missing, titles only this one has. `old`: the
+        the same master, seconds missing, titles only this one has, `boxed` whether
+        the library has the album only inside a box. `old`: the
         artist's own releases, a row per track: title, the numbers of the
         `new` releases that have it, whether the library has it, whether what
         has it is as good (lossless, or the old one is lossy too), and the
@@ -191,6 +211,17 @@ def register(app: FastAPI, settings, status, who) -> None:
             return one(c, artist)
         finally:
             c.close()
+
+    @app.post("/api/v1/downloads")
+    def api_choice(body: ChoiceBody, request: Request) -> dict:
+        """What is ticked on every artist's page: every pressing, or one copy
+        of each album. It changes nothing else."""
+        c = conn()
+        try:
+            tasks.set_setting(c, bring.EVERY, "on" if body.every else "", who(request))
+        finally:
+            c.close()
+        return {"every": body.every}
 
     @app.post("/api/v1/downloads/{artist}/compare")
     def api_compare(artist: str, body: CompareBody, request: Request) -> dict:

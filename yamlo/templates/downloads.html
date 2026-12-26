@@ -67,7 +67,7 @@
     <summary><h3><a href="/downloads/{{ b.artist|urlencode }}">{{ b.artist }}</a></h3>
       <span class="{{ "warn" if b.new or b.changed else "muted" }}">{{ covered(b) }}</span>
       {% if b.comparing %}<span class="muted">being compared now</span>{% endif %}</summary>
-    {% if b.summary %}{% set s = b.summary %}<div class="numbers muted">{{ s.releases }} release{{ "" if s.releases == 1 else "s" }} · {{ s.picked }} worth bringing in · {{ s.new_tracks }} new track{{ "" if s.new_tracks == 1 else "s" }}{% if s.here %} · {{ s.here }} brought in{% endif %}{% if s.old %} · {{ s.old }} old release{{ "" if s.old == 1 else "s" }}{% endif %}</div>{% endif %}
+    {% if b.summary %}{% set s = b.summary %}<div class="numbers muted">{{ s.releases }} release{{ "" if s.releases == 1 else "s" }} · {% if every and s.every is defined %}{{ s.every }} pressing{{ "" if s.every == 1 else "s" }} to bring in{% else %}{{ s.picked }} worth bringing in{% endif %} · {{ s.new_tracks }} new track{{ "" if s.new_tracks == 1 else "s" }}{% if s.here %} · {{ s.here }} brought in{% endif %}{% if s.old %} · {{ s.old }} old release{{ "" if s.old == 1 else "s" }}{% endif %}</div>{% endif %}
     {{ lines(b) }}
     </details>
     <button type="button" data-artist="{{ b.artist }}" data-also='{{ b.also|tojson }}'{% if b.new or b.changed %} class="choose"{% endif %}>{{ label(b) }}</button>

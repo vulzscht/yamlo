@@ -163,6 +163,40 @@ def test_one_copy_of_each_album_is_ticked(s):
     assert page.count('data-bring="') == 3
 
 
+@needs_tools
+def test_every_pressing_is_ticked_for_a_music_lover(s):
+    down = s.downloads_dir / "Band"
+    for k, d in enumerate(("Album (1989)", "Album (2006)", "Album (stored)")):
+        for n, t in enumerate(("Alpha", "Beta", "Gamma")):
+            tune(down / d / f"{t}.wav", 30 + 9 * n, 2 + n + 3 * k)
+    shutil.copytree(down / "Album (1989)", down / "Album (1989) again")
+    shutil.copytree(down / "Album (2006)", down / "Album (2006) going")
+    (down / "Album (2006) going" / "Delta.wav.part").write_bytes(b"x")
+    app, r = compared(s)
+    new = {x["folder"].split("/")[1]: x for x in r["result"]["new"]}
+    assert r["every"] is False and sum(x["pick"] for x in new.values()) == 1 and r["summary"]["every"] == 3
+    # the same audio twice comes in once, one that is not finished not at all
+    first = [new[d]["every"] for d in ("Album (1989)", "Album (1989) again")]
+    assert sorted(first) == [False, True] and not new["Album (2006) going"]["every"]
+    assert new["Album (2006)"]["every"] and new["Album (stored)"]["every"]
+    page = app.get("/downloads/Band").text
+    assert "a music lover" in page and page.count("checked>") == 1
+    assert app.post("/api/v1/downloads", json={}).status_code == 422
+    assert app.post("/api/v1/downloads", json={"every": True}).json() == {"every": True}
+    page = app.get("/downloads/Band").text
+    assert page.count("checked>") == 4 and "3 pressings to bring in" in app.get("/downloads").text  # and the switch
+    # a comparison from before knows one copy only, and says so
+    c = db.open_db(s.app_db)
+    old = json.loads(c.execute("SELECT result FROM brings").fetchone()["result"])
+    for x in old["new"]:
+        del x["every"]
+    c.execute("UPDATE brings SET result = ?", (json.dumps(old),))
+    c.close()
+    page = app.get("/downloads/Band").text
+    assert page.count("checked>") == 2 and "compare again first" in page
+    assert app.post("/api/v1/downloads", json={"every": False}).json() == {"every": False}
+
+
 def dsf(path, seconds, rate=64000):
     """A stereo DSF of silence: 1-bit audio."""
     n = -(-seconds * rate // 8 // 4096) * 4096 * 2

@@ -51,6 +51,7 @@ from .wholes import store as wholes
 
 COMPARE, BRING, DELETE = "compare", "bring", "replaced"
 NEAR = 4.0  # seconds two lengths of one track may differ
+EVERY = "every_pressing"  # the setting: tick every pressing, not one copy of each album
 WORTH = 4  # a release is suggested when one track in so many is new
 READERS = 8
 SAMPLE = 256 << 10
@@ -307,8 +308,8 @@ class Finder:
 
 
 def shelved(settings, artist: str) -> tuple[Finder, int]:
-    """The library as a release to look in, by its files' audio too: an
-    import gives tracks other titles, and many have none."""
+    """The library to look in, each album folder as a release, by its files'
+    audio too: an import gives tracks other titles, and many have none."""
     tracks = in_library(settings, artist)
 
     def audio(p: str) -> list[dict]:
@@ -319,7 +320,40 @@ def shelved(settings, artist: str) -> tuple[Finder, int]:
 
     with ThreadPoolExecutor(settings.workers) as ex:
         files = [a for got in ex.map(audio, sorted({t["path"] for t in tracks})) for a in got]
-    return Finder([{"files": files, "tracks": [{**t, "file": t} for t in tracks]}]), len(tracks)
+    folders = defaultdict(lambda: {"files": [], "tracks": []})
+    for a in files:
+        folders[_album_dir(a["path"])]["files"].append(a)
+    for t in tracks:
+        folders[_album_dir(t["path"])]["tracks"].append({**t, "file": t})
+    return Finder(list(folders.values())), len(tracks)
+
+
+def _album_dir(path: str) -> str:
+    d = os.path.dirname(path)
+    return os.path.dirname(d) if lf.DISC_DIR.match(os.path.basename(d)) else d
+
+
+def every(new: list[dict], out: list[dict], in_new: Finder, lib: Finder) -> set[int]:
+    """The releases to take, by number, for one who wants every pressing: all
+    but a lossy one that is not the only copy, and one whose very audio comes
+    in with another or is in the library."""
+    took = []
+
+    def all_in(finder: Finder, r: dict) -> set[int]:
+        found = [{i for i, _ in finder.file(a)} for a in r["files"]]
+        return set.intersection(*found) if found else set()
+
+    for i in sorted(range(len(new)), key=lambda i: (not out[i]["here"], not out[i]["pick"], i)):
+        r = new[i]
+        if r["unfinished"] or r["unsplit"] or not r["files"]:
+            continue
+        if not out[i]["pick"] and not out[i]["here"]:
+            if not all(a["lossless"] for a in r["files"]) or all_in(lib, r):
+                continue
+            if any(j in took and len(new[j]["files"]) == len(r["files"]) for j in all_in(in_new, r)):
+                continue
+        took.append(i)
+    return {i for i in took if not out[i]["here"]}
 
 
 def tops(settings, artist: str, also: list[str]) -> list[str]:
@@ -431,10 +465,13 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
     lacking = [[] if r["unsplit"] else x for r, x in zip(new, lacking, strict=True)]
     for i in suggest(lacking, [r["tracks"] for r in out_new], {i for i, r in enumerate(out_new) if r["here"]}):
         out_new[i]["adds"] = not out_new[i]["here"] and not out_new[i]["unfinished"]
-    said, take = copies.compare(new, lambda t: bool(held(t)), {i for i, r in enumerate(out_new) if r["here"]},
+    said, take = copies.compare(new, lambda t: {i for i, _ in held(t)}, {i for i, r in enumerate(out_new) if r["here"]},
                                 cache or copies.Cache(), settings.workers, stopping)  # fmt: skip
     for i, r in enumerate(out_new):
         r |= {"copies": said[i], "pick": i in take and not r["here"] and not r["unfinished"]}
+    wanted = every(new, out_new, in_new, lib)
+    for i, r in enumerate(out_new):
+        r["every"] = i in wanted
     for n, r in enumerate(old):
         same = {a["path"]: in_new.file(a) for a in r["files"]}
         twin = {a["path"]: in_old.file(a) for a in r["files"]}
@@ -479,6 +516,7 @@ def summary(result: dict) -> dict:
     new = result["new"]
     return {"releases": len(new), "with_new": sum(bool(r["fresh"]) for r in new), "picked": sum(r["pick"] for r in new),
             "new_tracks": sum(len(r["fresh"]) for r in new), "here": sum(r["here"] for r in new),
+            "every": sum(r["every"] for r in new),
             "old": len(result["old"])}  # fmt: skip
 
 
