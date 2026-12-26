@@ -37,7 +37,7 @@
 {{ menu("/library") }}
 <main>
   <h1>Library</h1>
-  <p class="muted"><a href="/">yamlo</a> · beets' library, read-only: search by album artist, album, track artist or folder. An album can be re-matched to another MusicBrainz release: the diff first, then a task that keeps its extras and checks every file's audio after. <a href="/split-albums">Split albums</a> · <a href="/audit">Audit</a>: where each artist's imported files are</p>
+  <p class="muted"><a href="/">yamlo</a> · the albums of the library: search by album artist, album, track artist or folder. An album can be re-matched to another MusicBrainz release: the diff first, then a task that keeps its extras and checks every file's audio after. <a href="/split-albums">Split albums</a> · <a href="/audit">Audit</a>: where each artist's imported files are</p>
   <div class="tools"><form id="search"><input class="wide" name="query" value="{{ query }}" placeholder="artist, album or part of a path" autofocus> <button class="main">search</button></form> <span id="msg" class="muted"></span></div>
   {{ how([
   "Search for an album, or leave the search empty to see the re-match candidates.",
@@ -69,7 +69,7 @@
       const t = document.getElementById("albums");
       t.innerHTML = "<tr><th>#</th><th>album artist</th><th>album</th><th>year</th><th class='n'>tracks</th><th>release</th><th>folder</th></tr>" +
         rows.map((a) => `<tr class="pick" data-id="${a.id}"><td>${a.id}</td><td>${esc(a.albumartist)}</td><td>${esc(a.album)}</td><td>${esc(a.year || "")}</td>` +
-          `<td class="n">${a.tracks}</td><td class="mono">${esc(a.mb_albumid || "")}</td><td class="mono">${esc(a.folder)}</td></tr>`).join("");
+          `<td class="n">${a.tracks}${a.whole ? ` <span class="muted">on ${a.discs} disc file${a.discs === 1 ? "" : "s"}</span>` : ""}</td><td class="mono">${esc(a.mb_albumid || "")}</td><td class="mono">${esc(a.folder)}</td></tr>`).join("");
       t.querySelectorAll("tr.pick").forEach((tr) => tr.addEventListener("click", () => show(tr.dataset.id)));
       say(`${rows.length} albums${rows.length >= 100 ? " (the first 100)" : ""}`);
     } catch (e) { say(String(e.message || e), true); }
@@ -79,12 +79,23 @@
       const a = await call(`/api/v1/library/albums/${id}`);
       document.querySelectorAll("tr.pick").forEach((tr) => tr.classList.toggle("chosen", tr.dataset.id === String(id)));
       document.getElementById("album").innerHTML = `<h2>${esc(a.albumartist)} – ${esc(a.album)} <span class="muted">album ${a.id}</span></h2>` +
-        `<div class="muted mono">${esc(a.folder)}</div><div class="muted">release ${a.mb_albumid ? `<a href="https://musicbrainz.org/release/${esc(a.mb_albumid)}" target="_blank" rel="noopener">${esc(a.mb_albumid)}</a> (its release group lists the other releases)` : "none"} · ${a.tracks} tracks</div>` +
-        `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th><th class="n">length</th><th>format</th><th>file</th></tr>` +
+        `<div class="muted mono">${esc(a.folder)}</div><div class="muted">release ${a.mb_albumid ? `<a href="https://musicbrainz.org/release/${esc(a.mb_albumid)}" target="_blank" rel="noopener">${esc(a.mb_albumid)}</a> (its release group lists the other releases)` : a.attributes?.discogs_release ? `<a href="https://www.discogs.com/release/${esc(a.attributes.discogs_release)}" target="_blank" rel="noopener">Discogs ${esc(a.attributes.discogs_release)}</a>` : "none"} · ${a.tracks} tracks${a.whole ? `, each disc in one file with a cue sheet · <button id="undo">back to the inbox</button> <button id="remove">plan its delete…</button>` : ""}</div>` +
+        `<div class="wrap"><table><tr><th>disc</th><th>#</th><th>title</th><th>artist</th><th>album artist</th>${a.whole ? `<th class="n">starts at</th>` : ""}<th class="n">length</th><th>format</th><th>file</th></tr>` +
         a.items.map((i) => `<tr><td>${esc(i.disc)}</td><td>${esc(i.track)}</td><td>${esc(i.title)}</td><td>${esc(i.artist)}</td><td>${esc(i.albumartist)}</td>` +
-          `<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
-        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" value="${esc(a.mb_albumid || "")}" placeholder="MusicBrainz or Discogs release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span>` +
+          `${a.whole ? `<td class="n">${secs(i.start)}</td>` : ""}<td class="n">${secs(i.length)}</td><td>${esc(i.format)}</td><td class="mono">${esc((i.path || "").split("/").pop())}</td></tr>`).join("") + "</table></div>" +
+        `<h2>Re-match</h2><form id="rematch"><input class="wide" name="release" value="${esc(a.mb_albumid || (a.attributes?.discogs_release ? `https://www.discogs.com/release/${a.attributes.discogs_release}` : ""))}" placeholder="MusicBrainz or Discogs release id or link"> <button name="diff">show the diff</button> <button name="go" disabled title="show the diff first">re-match</button> <span class="muted" id="go-hint">show the diff first, then re-match</span>` +
         ` <label id="keep" hidden><input type="checkbox" name="keep_titles"> keep the titles here <span class="muted">(Discogs: an unofficial release's entry may carry typos)</span></label></form><div id="diff"></div>`;
+      const act = (button, path, ask) => document.getElementById(button)?.addEventListener("click", async (ev) => {
+        if (!confirm(ask)) return;
+        ev.target.disabled = true;
+        try {
+          const t = await call(`/api/v1/library/albums/${id}/${path}`, {});
+          if (path === "remove") { location.href = `/deletes?task=${t.task}`; return; }
+          say(`task ${t.task} queued: the album goes back to Review`);
+        } catch (e) { ev.target.disabled = false; say(String(e.message || e), true); }
+      });
+      act("undo", "undo", "Take this album out of the library, back to the inbox, to pick another release for it?");
+      act("remove", "remove", "Plan the delete of this album? You run it on the Deletes page. The files in the downloads stay.");
       const f = document.getElementById("rematch");
       f.diff.addEventListener("click", async (ev) => {
         ev.preventDefault();
@@ -100,13 +111,13 @@
               `<td class="n">${r.item ? secs(r.item.seconds) : ""}</td><td class="${r.title_differs ? "differs" : ""}">${r.release ? esc(`${r.release.disc}-${r.release.track} ${r.release.title}`) : "<span class='bad'>none</span>"}</td>` +
               `<td class="n">${r.release ? secs(r.release.seconds) : ""}</td><td class="n ${r.length_differs ? "differs" : ""}">${r.delta ?? ""}</td></tr>`).join("") + "</table></div>";
           f.go.disabled = !!d.refused;
-          document.getElementById("keep").hidden = !String(d.release.id || "").startsWith("discogs:");
+          document.getElementById("keep").hidden = a.whole || !String(d.release.id || "").startsWith("discogs:");
           document.getElementById("go-hint").textContent = d.refused ? "cannot be re-matched (see below)" : d.same_release ? "the same release: fills in a missing year or cover" : "";
         } catch (e) { say(String(e.message || e), true); }
       });
       f.go.addEventListener("click", async (ev) => {
         ev.preventDefault();
-        if (!confirm("Re-match this album to that release? Its files are retagged and may move; extras go with them.")) return;
+        if (!confirm(`Re-match this album to that release? ${a.whole ? "The discs are not written to: their cue sheets are made anew, and the folder may get another name." : "Its files are retagged and may move; extras go with them."}`)) return;
         try {
           const t = await call(`/api/v1/library/albums/${id}/rematch`, { release: f.release.value, keep_titles: f.keep_titles.checked });
           say(`task ${t.task} queued`); f.go.disabled = true;

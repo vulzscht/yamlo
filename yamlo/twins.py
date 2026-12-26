@@ -35,9 +35,12 @@ def find(folder: str) -> tuple[list[str], list[str]]:
     return flacs, alacs
 
 
-def remove_alac_twins(folder: str, log_path: str, tree: bool = True, apply: bool = True) -> list[tuple[str, str]]:
+def remove_alac_twins(folder: str, log_path: str, tree: bool = True, apply: bool = True,
+                      drop=None) -> list[tuple[str, str]]:  # fmt: skip
     """The ALACs that go (deleted when `apply`), as (path, why). tree=False:
-    the same-folder rule only, without decoding."""
+    the same-folder rule only, without decoding. drop(path, why): what is
+    done with one instead of deleting it (spares.py), and the word for it in
+    the log; "" when it stays after all."""
     flacs, alacs = find(folder)
     if not flacs or not alacs:
         return []
@@ -65,9 +68,13 @@ def remove_alac_twins(folder: str, log_path: str, tree: bool = True, apply: bool
                 if not (h and h in have):
                     continue
                 why = "identical audio to a FLAC in the album"
-            if apply:
+            word = "deleted" if apply else "would delete"
+            if drop is not None:
+                word = drop(a, why)
+                if not word:
+                    continue
+            elif apply:
                 os.remove(a)
-            w.writerow([datetime.now(UTC).isoformat(timespec="seconds"), "deleted" if apply else "would delete",
-                        a, why, h])  # fmt: skip
+            w.writerow([datetime.now(UTC).isoformat(timespec="seconds"), word, a, why, h])
             gone.append((a, why))
     return gone

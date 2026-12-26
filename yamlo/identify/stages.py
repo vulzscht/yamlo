@@ -116,8 +116,9 @@ def identify(unit: str, mb: Lookups) -> tuple[list[str], list[str], bool]:
     return sorted(cands), evidence, exact_any and bool(cands)
 
 
-def scan(unit: str, cands: list[str], how: str, mb: Lookups, ocr: Ocr, opts: ScanOptions):
-    """Stage 2 for one folder: (candidates, how, evidence)."""
+def scan(unit: str, cands: list[str], how: str, mb: Lookups, ocr: Ocr, opts: ScanOptions, tracks: int | None = None):
+    """Stage 2 for one folder: (candidates, how, evidence). `tracks`: how many
+    it has, when that is not its number of audio files (disc images)."""
     images, empty = scan_images(unit, opts.max_images)
     if not images:
         return cands, how, [f"scans: {empty} images, all empty"] if empty else []
@@ -152,7 +153,8 @@ def scan(unit: str, cands: list[str], how: str, mb: Lookups, ocr: Ocr, opts: Sca
             for t in texts:
                 for c in text_catnos(t):
                     count[c] = count.get(c, 0) + 1
-            tracks = sum(len(a) for _, a, _ in discs_of(unit))
+            if tracks is None:
+                tracks = sum(len(a) for _, a, _ in discs_of(unit))
             for c in sorted(count, key=lambda c: (-count[c], c))[: opts.max_catnos]:
                 r = mb.releases_for_catno(c, tracks)
                 if r:

@@ -221,11 +221,14 @@ def folders_under(roots: list[str]) -> list[str]:
     return out
 
 
-def plan(roots: list[str], out_dir: str, share_root: str, ours: set[tuple[int, int]] = frozenset()) -> list[dict]:
-    """Plan every folder under the roots; writes plan.json, plan.tsv, plan.md
+def plan(roots: list[str], out_dir: str, share_root: str, ours: set[tuple[int, int]] = frozenset(),
+         leave: set[str] = frozenset()) -> list[dict]:  # fmt: skip
+    """Plan every folder under the roots, those under `leave` left out; writes plan.json, plan.tsv, plan.md
     in out_dir and returns the ops."""
     ops = []
     for dp in folders_under(roots):
+        if any(dp == u or dp.startswith(u + os.sep) for u in leave):
+            continue
         ops.extend(plan_dir(dp, ours))
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:

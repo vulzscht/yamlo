@@ -642,7 +642,7 @@ def open_task(conn, album_id: int) -> dict | None:
     aside: resume it)."""
     r = conn.execute(
         "SELECT id, kind, state FROM tasks WHERE state IN ('queued', 'running', 'failed') AND ("
-        "(kind IN ('rematch', 'set-albumartist') AND json_extract(args, '$.album') = ?)"
+        "(kind IN ('rematch', 'set-albumartist', 'whole-rematch', 'whole-undo') AND json_extract(args, '$.album') = ?)"
         " OR (kind = 'split-pair' AND EXISTS (SELECT 1 FROM json_each(tasks.args, '$.albums') WHERE value = ?)))"
         " ORDER BY id LIMIT 1",
         (int(album_id), int(album_id)),

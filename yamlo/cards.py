@@ -18,7 +18,9 @@ more, with a result that says so.
 The card's facts are what the folder itself says (files, formats, size,
 tags, the names in its cue and rip log), and `found`: the releases the
 scans' barcodes and catalogue numbers named when the artist was imported
-(identify2.tsv), which the identification counts as evidence.
+(identify2.tsv), which the identification counts as evidence; and `held`, why
+the import left the folder to a person (held.tsv). Such a card is never
+picked automatically.
 """
 
 import glob
@@ -32,7 +34,7 @@ from . import db, review, tasks
 from .identify.facts import folder_facts
 from .library_files import has_audio
 from .picks import read_tsv, under
-from .pipeline import work_dir
+from .pipeline import read_held, work_dir
 from .text import AUDIO_EXTS, SKIP_DIRS, decode_text, ext_of, junk_name
 
 KIND = "cards"
@@ -112,7 +114,9 @@ def facts(folder: str) -> dict:
         for f in fns:
             if ext_of(f) in AUDIO_EXTS and not junk_name(f):
                 size += os.path.getsize(os.path.join(dp, f))
+    discs = len({f["p"].rpartition("#")[0] for f in files if f.get("image")})
     out = {"files": len(files), "formats": sorted({f["ext"] for f in files}), "size_mb": round(size / 1e6, 1),
+           **({"discs": discs} if discs else {}),
            "file_names": [f["p"] for f in files][:NAMES_KEPT], "name_hints": _hints(folder)}  # fmt: skip
     album = Counter(f["album"] for f in files if f.get("album")).most_common(1)
     if album:
@@ -167,6 +171,10 @@ def make(conn, settings, artist: str | None = None, who: str = "", identify: boo
             rel = os.path.relpath(folder, root) if under(folder, root) else folder
             aid = review.ensure_album(conn, folder, rel=rel, artist_folder=p["artist"])
             f["found"] = _found(p["state"], p["source"])
+            held = read_held(os.path.join(p["state"], "beets", "held.tsv")).get(p["source"])
+            if held:
+                f["held"] = held
+                f["found"] += [i for i in held.get("candidates") or [] if i not in f["found"]]
             conn.execute("UPDATE albums SET facts = ?, verdict = '{}', version = version + 1, updated = ? WHERE id = ?",
                          (json.dumps(f, ensure_ascii=False), db.now(), aid))  # fmt: skip
             if _ended(conn, aid):

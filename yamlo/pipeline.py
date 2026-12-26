@@ -1,24 +1,31 @@
 """One artist folder through every step, in order:
 
-  decode     ALAC beside FLAC goes first (twins, same folder), so a damaged
-             ALAC never stops the run; then every audio file is decoded in
-             full (decode.tsv). A file that fails stops the run unless the
-             decode rules let it pass; accept_decode goes on with it listed.
-  normalise  plan, apply, verify: disc images split in their own codec,
-             TTA to FLAC, mis-decoded tags re-decoded; a failed op stops.
-             The images move to <out>/normalise/originals/.
-  twins      FLAC over ALAC again, after the split, across each album.
+  decode     every audio file is decoded in full (decode.tsv). A spare copy
+             beside a sound FLAC of the same track is marked to be skipped or
+             removed (spares.py), so a damaged one never stops the run. Any
+             other file that fails stops it unless the decode rules let it
+             pass; accept_decode goes on with it listed.
+  spectrum   every lossless file's spectrum: one that ends where an MP3
+             encoder cuts was probably made from an MP3. Its release waits
+             for a person (held.tsv, with the spectrogram).
+  normalise  plan, apply, verify: TTA to FLAC, mis-decoded tags re-decoded;
+             a failed op stops. A release of one file per disc (wholes/) is
+             left as it is, here and in the import.
+  twins      the spare copies again, ALACs across each album.
   manifest   the audio hash of every file, before anything moves.
   import     the tagger over the album folders, ten per run (its extras
              are swept when it exits); hard-linked folders are left out
              (linked.tsv).
   identify   rip logs, cues, track lengths, then the scans, for the
              folders the tagger did not take; the import of what that found.
-  check      every moved file against the manifest, and as many files out
-             as in (rule 14); any problem stops.
+  discs      the releases of one file per disc: matched by yamlo itself, and
+             into the library uncut, a hard link staying one, with a cue
+             sheet each. What is not sure waits for a person (held.tsv).
+  check      every moved file against the manifest, as many files out as in
+             (rule 14), and the cue sheets written; any problem stops.
   extras     artwork, logs and cues the tagger left behind.
   torrents   every .torrent into the store.
-  park       what the tagger did not take moves to the inbox, same path.
+  park       what was not taken moves to the inbox, same path.
   tidy       empty folders go; redundant .torrent files are listed.
 
 `plan=True` writes nothing under the music root: the steps that only read
@@ -27,13 +34,14 @@ what they would do, into the output folder. A step that would stop the run
 is recorded, and the plan goes on.
 
 The run does not start, and stops between steps, when the volume has less
-free space than the floor, or would have once the disc images are split
+free space than the floor, or would have after what the run copies
 (rule 6). One artist runs at a time (a lock file in the work dir). Nothing
 is deleted except ALAC twins and empty folders.
 """
 
 import concurrent.futures as cf
 import csv
+import hashlib
 import json
 import os
 import time
@@ -48,10 +56,10 @@ from .media import Counts, count_check, scramble_check
 from .normalise import apply as norm_apply
 from .normalise.plan import plan as norm_plan
 from .text import AUDIO_EXTS, ext_of, junk_name
-from .twins import remove_alac_twins
+from .wholes import parts
 
-STEPS = ["decode", "normalise", "twins", "manifest", "import", "identify", "check", "extras", "torrents", "park",
-         "tidy"]  # fmt: skip
+STEPS = ["decode", "spectrum", "normalise", "twins", "manifest", "import", "identify", "discs", "check", "extras",
+         "torrents", "park", "tidy"]  # fmt: skip
 BATCH = 10
 
 
@@ -109,6 +117,9 @@ class Pipeline:
         self.moves = os.path.join(self.bdir, "moves.tsv")
         self.manifest_path = os.path.join(self.bdir, "manifest.tsv")
         self.lookups = lookups
+        self.held_path = os.path.join(self.bdir, "held.tsv")
+        self.conn = None  # yamlo's database; the task gives its own
+        self._wholes: dict | None = None
         self.notes: list[str] = []
         self.stops: list[str] = []
         os.makedirs(self.bdir, exist_ok=True)
@@ -152,6 +163,38 @@ class Pipeline:
             raise Stop(f"audio loose at the top of {self.artist} beside album folders: move it into a folder")
         return units, linked
 
+    def sort(self) -> tuple[list[str], dict, dict, dict]:
+        """The album folders by the way each takes: (for the tagger, {folder:
+        hard links} it leaves out, {folder: the whole-disc release in it},
+        {folder: why it waits for a person})."""
+        units, linked = self.preflight()
+        if self._wholes is None:
+            self._wholes = {u: r for u in sorted({*units, *linked}) if (r := parts.read(u)) is not None}
+        there = {*units, *linked}
+        wholes = {u: r for u, r in self._wholes.items() if u in there}
+        held = {u: r for u, r in read_held(self.held_path).items() if u in there}
+        own = {*wholes, *held}
+        return [u for u in units if u not in own], {u: v for u, v in linked.items() if u not in own}, wholes, held
+
+    def hold(self, unit: str, kind: str, why: str, more: dict | None = None) -> None:
+        """The folder waits for a person: it is parked, and its card says why."""
+        said = json.dumps(more or {}, ensure_ascii=False)
+        with open(self.held_path, "a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh, delimiter="\t").writerow([now(), unit, kind, why, said])
+
+    def left_alone(self) -> set[str]:
+        """The audio of the folders the tagger never sees: links stay links."""
+        _, _, wholes, held = self.sort()
+        return set(lf.walk(sorted({*wholes, *held})))
+
+    @property
+    def db(self):
+        if self.conn is None:
+            from . import db
+
+            self.conn = db.open_db(self.s.app_db)
+        return self.conn
+
     def ours(self) -> set[tuple[int, int]]:
         """The inodes under the downloads folder that have another name, when
         this artist's folder holds any hard link at all."""
@@ -188,12 +231,18 @@ class Pipeline:
     # ---- steps
 
     def step_decode(self):
-        twins = remove_alac_twins(self.src, os.path.join(self.out, "alac-twins.tsv"), tree=False,
-                                  apply=not self.opts.plan)  # fmt: skip
-        self.say(f"alac: {len(twins)} ALAC files beside a FLAC {'would go' if self.opts.plan else 'deleted'}"
-                 " (alac-twins.tsv)")  # fmt: skip
-        gone = {p for p, _ in twins} if self.opts.plan else set()
-        total, nbytes, rows, stops = dec.decode(self.src, os.path.join(self.out, "decode.tsv"), self.s.workers, gone)
+        if os.path.exists(self.held_path):
+            os.remove(self.held_path)  # of an earlier run
+        tsv = os.path.join(self.out, "decode.tsv")
+        total, nbytes, rows, stops = dec.decode(self.src, tsv, self.s.workers)
+        spare = self.sweep()
+        spare.alac()
+        spare.lossy({r[0] for r in rows})
+        gone = {*spare.marked, *spare.removed}
+        self._wholes = None
+        self.say(f"spare copies: {spare.said() or 'none'} (alac-twins.tsv)")
+        rows, stops = [r for r in rows if r[0] not in gone], [p for p in stops if p not in gone]
+        dec.write_rows(tsv, rows)
         ignored = len(rows) - len(stops)
         self.say(f"decode: {total} audio files ({nbytes / 1e9:.2f} GB), {len(stops)} failed, {ignored} ignored"
                  " (decode.tsv)")  # fmt: skip
@@ -204,19 +253,67 @@ class Pipeline:
                        " with accept_decode")  # fmt: skip
         notes = [f"{len(stops)} failed decode, accepted"] if stops else []
         notes += [f"{ignored} decode errors ignored"] if ignored else []
+        notes += [spare.said()] if gone else []
         return "; ".join(notes)
+
+    def sweep(self, top: str = ""):
+        from .spares import Sweep
+
+        return Sweep(self.db, self.s, self.artist, top or self.src, self.out, apply=not self.opts.plan)
+
+    def step_spectrum(self):
+        """Lossless files that end where an MP3 encoder cuts (fakes.py)."""
+        from . import fakes
+        from .spectrum import render
+
+        units, linked, wholes, _ = self.sort()
+        by_unit = {u: sorted(lf.walk([u])) for u in sorted({*units, *linked, *wholes})}
+        paths = [p for ps in by_unit.values() for p in ps]
+        with cf.ThreadPoolExecutor(self.s.workers) as ex:
+            seen = dict(zip(paths, ex.map(fakes.look, paths), strict=True))
+        n = 0
+        for u, ps in by_unit.items():
+            cut = [(p, seen[p]) for p in ps if seen[p] and seen[p]["cut"]]
+            if not cut:
+                continue
+            n += 1
+            files = []
+            for p, x in cut:
+                name = os.path.relpath(p, u)
+                pic = os.path.join(self.out, "spectra", hashlib.sha1(p.encode()).hexdigest()[:16] + ".png")
+                try:
+                    data = render(p, name, x["hz"])
+                    os.makedirs(os.path.dirname(pic), exist_ok=True)
+                    with open(pic, "wb") as fh:
+                        fh.write(data)
+                except Exception as e:  # noqa: BLE001 -- the finding stands without its picture
+                    self.say(f"spectrum: no picture of {name}: {type(e).__name__}")
+                    pic = ""
+                files.append({"name": name, "hz": x["hz"], "fall": x["fall"], "picture": pic})
+            looked = sum(seen[p] is not None for p in ps)
+            why = (f"{len(cut)} of {looked} lossless files end at {min(x['hz'] for _, x in cut) / 1000:.1f} kHz or a"
+                   " little above, as an MP3 does")  # fmt: skip
+            self.hold(u, "spectrum", why, {"files": files})
+            self.say(f"spectrum: waits: {os.path.relpath(u, self.share)}: {why}")
+        checked = sum(x is not None for x in seen.values())
+        self.say(f"spectrum: {checked} of {len(paths)} files looked at, {n} releases wait for a person")
+        return f"{n} releases may be made from MP3s" if n else ""
 
     def step_normalise(self):
         out = os.path.join(self.out, "normalise")
         if not self.opts.plan:
             links.drop_leftovers(self.src)
         ours = self.ours()
-        ops = norm_plan([self.src], out, self.share, ours)
+        _, _, wholes, held = self.sort()
+        if wholes:
+            self.say(f"normalise: {len(wholes)} releases of one file per disc are left as they are")
+        ops = norm_plan([self.src], out, self.share, ours, leave={*wholes, *held})
         work = [o for o in ops if o["op"] != "skip"]
         images = [os.path.join(o["dir"], o["src"]) for o in work if o["op"] == "split"]
         need = sum(os.path.getsize(p) for p in images if os.path.exists(p))
         # an image or a file to convert is only read, then its link moves out
-        copies = self.to_copy(ours, {os.path.join(o["dir"], o["src"]) for o in work if o["op"] != "retag"})
+        read_only = {os.path.join(o["dir"], o["src"]) for o in work if o["op"] != "retag"}
+        copies = self.to_copy(ours, read_only | self.left_alone())
         need += sum(copies.values())
         if self.opts.plan:
             c = Counter(o["op"] for o in ops)
@@ -252,16 +349,15 @@ class Pipeline:
 
     def step_twins(self):
         units, _ = self.preflight()
-        n = 0
+        spare = self.sweep()
         for u in units:
-            n += len(remove_alac_twins(u, os.path.join(self.out, "alac-twins.tsv"), apply=not self.opts.plan))
-        verb = "would go" if self.opts.plan else "deleted"
-        self.say(f"twins: {n} ALAC files {verb}, FLAC beside them (alac-twins.tsv)")
-        return f"{n} ALAC beside FLAC {verb}" if n else ""
+            spare.alac(u, tree=True)
+        self.say(f"twins: {spare.said() or 'nothing'} (alac-twins.tsv)")
+        return spare.said()
 
     def step_manifest(self):
         if not self.opts.plan:  # an image that was not split goes in as it is
-            rest = self.to_copy(self.ours())
+            rest = self.to_copy(self.ours(), self.left_alone())
             self.space(sum(rest.values()))
             self.copy_links(rest)
         files = sorted(set(lf.walk([self.src])) | set(lf.normalise_outputs(os.path.join(self.out, "normalise",
@@ -273,7 +369,7 @@ class Pipeline:
         self.say(f"manifest: {n} rows (beets/manifest.tsv)")
 
     def step_import(self):
-        units, linked = self.preflight()
+        units, linked, wholes, _ = self.sort()
         self.say(f"import: {len(units)} albums" + (f", {len(linked)} with hard links left out (linked.tsv)"
                                                    if linked else ""))  # fmt: skip
         if linked:
@@ -281,7 +377,7 @@ class Pipeline:
                 w = csv.writer(fh, delimiter="\t")
                 w.writerow(["folder", "hard-linked audio files", "example"])
                 w.writerows([u, n, ex] for u, (n, ex) in sorted(linked.items()))
-        self.before = {d: audio_count(d) for u in units for d in self.leaf_folders(u)}
+        self.before = {d: audio_count(d) for u in [*units, *wholes] for d in self.leaf_folders(u)}
         with open(os.path.join(self.bdir, "before.tsv"), "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh, delimiter="\t").writerows(sorted(self.before.items()))
         if self.opts.plan:
@@ -317,7 +413,7 @@ class Pipeline:
             return
         from .identify.stages import empty_audio, run_stage1, run_stage2
 
-        units, _ = self.preflight()
+        units, _, _, _ = self.sort()
         imported = self.imported_sources()
         todo = [u for u in units if u not in imported and not any(s.startswith(u + os.sep) for s in imported)]
         self.say(f"identify: {len(todo)} folders")
@@ -354,17 +450,118 @@ class Pipeline:
             n += 1
         self.say(f"identify: {n} folders tried with their candidates")
 
+    def step_discs(self):
+        from .wholes import file as filing
+
+        _, _, wholes, held = self.sort()
+        todo = {u: r for u, r in wholes.items() if u not in held}
+        if self.opts.plan:
+            sure = sum(not r.why for r in todo.values())
+            self.say(f"discs: {len(todo)} releases of one file per disc: {sure} would be matched,"
+                     f" {len(todo) - sure} wait for a person")  # fmt: skip
+            return f"{len(todo)} releases stay one file per disc" if todo else ""
+        place = self.place
+        took = []
+        todo = {u: r for u, r in todo.items() if os.path.isdir(u) and self.leaf_folders(u)}
+        waits: Counter = Counter()
+        for u, r in todo.items():
+            rel = os.path.relpath(u, self.share)
+            if r.why:
+                self.hold(u, "cannot-play", r.why[0], {"all": r.why})
+                waits["cannot play whole"] += 1
+                self.say(f"discs: waits: {rel}: {r.why[0]}")
+                continue
+            m = self.match(r)
+            have = self.has_release(m.release) if m.release else ""
+            why = have or m.why
+            if not why:
+                try:
+                    took.append(filing.put(self.db, self.s, place, r, m.places, m.release, "import", self.client()))
+                    self.say(f"discs: in: {rel}: {m.release['id']}")
+                    continue
+                except filing.Refused as e:
+                    why = str(e)
+            self.hold(u, "no-match", why, {"evidence": m.evidence, "candidates": (m.fits or m.found)[:20]})
+            waits["not sure"] += 1
+            self.say(f"discs: waits: {rel}: {why} ({'; '.join(m.evidence)})")
+        self.say(f"discs: {len(took)} releases in the library, uncut"
+                 + "".join(f", {n} {k}" for k, n in sorted(waits.items())))  # fmt: skip
+        n = sum(waits.values())
+        return f"{n} whole-disc releases wait for a person" if n else ""
+
+    @property
+    def place(self):
+        from .picks import Place
+
+        return Place(self.artist, self.out)
+
+    def client(self):
+        """For covers and releases; None in a test that gives its own lookups."""
+        if self.lookups is not None:
+            return None
+        from .identify.task import client_for
+
+        return client_for(self.s, busy_attempts=20)
+
+    def match(self, r):
+        from .identify.lookups import Lookups
+        from .identify.scans import Ocr
+        from .picks import mb_release
+        from .wholes.match import match
+
+        if self.lookups is not None:
+            return match(r, self.lookups, lambda i: self.lookups.full(i))
+        if getattr(self, "_net", None) is None:
+            client = self.client()
+            self._net = (Lookups(client), client, Ocr(os.path.join(self.bdir, "ocr")))
+        mb, client, ocr = self._net
+        return match(r, mb, lambda i: mb_release(client, i), ocr)
+
+    def has_release(self, release: dict) -> str:
+        """Why the release is no news to the library; "" when it is."""
+        from .wholes import store
+
+        rid = release["id"]
+        mine = store.by_release(self.db, rid)
+        if mine:
+            return f"the library has this release: {mine[0]['folder']}"
+        r = self.beets.run(["ls", "-a", "-f", "$id\t$path", f"mb_albumid:{rid}"])
+        line = next((x for x in r.stdout.splitlines() if "\t" in x), "")
+        return f"the library has this release: {line.split(chr(9), 1)[1]}" if line else ""
+
     def step_check(self):
         if not os.path.exists(self.moves):
             self.say("check: nothing was moved" if not self.opts.plan else "check: would check every moved file")
             return
-        rows = lf.check(self.manifest_path, self.moves, os.path.join(self.bdir, "check.tsv"), self.s.workers)
+        from .picks import gathers, original, read_tsv, ungather
+
+        chain, parked = gathers(self.place), read_tsv(os.path.join(self.out, "parked.tsv"))
+        rows = lf.check(self.manifest_path, self.moves, os.path.join(self.bdir, "check.tsv"), self.s.workers,
+                        self.moved(), lambda p: original(ungather(p, chain), parked))  # fmt: skip
         bad = [r for r in rows if r[2]]
-        problems = self.counts()
+        problems = self.counts() + self.disc_problems()
         self.say(f"check: {len(rows)} moved files, {len(bad)} with problems; rule 14: {len(problems)} problems")
         if bad or problems:
             raise Stop(f"check: {len(bad)} moved files with problems (beets/check.tsv), {len(problems)} count"
                        " problems (beets/counts.tsv)")  # fmt: skip
+
+    def moved(self) -> dict[str, str]:
+        """The moves that still stand: without the files a whole-disc album
+        gave back or a person deleted, and one line for a file that came again."""
+        from .wholes import store
+
+        gone = store.gone_files(self.db)
+        last = {d: s for s, d in lf.read_moves(self.moves).items()
+                if s != d and (d not in gone or os.path.exists(d))}  # fmt: skip
+        return {s: d for d, s in last.items()}
+
+    def disc_problems(self) -> list[str]:
+        """What is wrong with the cue sheets of this artist's whole discs."""
+        from .wholes import file as filing
+        from .wholes import store
+
+        mine = [a for a in store.all_there(self.db) if a["artist_folder"] == self.artist]
+        return [f"{a['folder']}: {p}" for a in mine for p in filing.verify(a, audio=False)]
 
     def counts(self) -> list[str]:
         """Rule 14 for each album the tagger took: every source folder's files
@@ -380,7 +577,7 @@ class Pipeline:
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as fh:
                     before = {r[0]: int(r[1]) for r in csv.reader(fh, delimiter="\t") if len(r) > 1}
-        moves = lf.read_moves(self.moves)
+        moves = self.moved()
         by_album: dict[str, list[tuple[str, str]]] = {}
         for s, d in moves.items():
             by_album.setdefault(os.path.dirname(d), []).append((s, d))
@@ -427,7 +624,8 @@ class Pipeline:
         self.say("torrents: " + (", ".join(f"{k} {v}" for k, v in sorted(c.items())) or "none"))
 
     def step_park(self):
-        units, _ = self.preflight()
+        units, _, wholes, held = self.sort()
+        units = sorted({*units, *wholes, *held})
         if not units:
             self.say("park: nothing left to park")
             return 0
@@ -479,10 +677,22 @@ class Pipeline:
         else:
             self.status(status=f"running:{start}", started=now(), note="", notes=[], stops=[])
         try:
+            if not self.opts.plan:
+                self.finish_begun()
             self.preflight()
             self.space()
         except Stop as e:
             self._stop(start, e)
+
+    def finish_begun(self) -> None:
+        """What a killed task had begun with a whole-disc album comes first:
+        its other files are in this folder still."""
+        from .wholes import file as filing
+
+        if not os.path.isdir(os.path.join(self.out, "wholes")):
+            return
+        for x in filing.finish(self.db, self.s, self.place, self.client()):
+            self.say(f"discs: a task cut short: {x['source']}: {x.get('why') or 'finished'}")
 
     def run_step(self, step: str) -> str:
         """One step; its note (or ""). A stop raises `Stop` with .step set,
@@ -544,6 +754,15 @@ class Pipeline:
         self.status(status=f"stopped:{step}", note=str(e)[:300])
         self.log.close()
         return f"stopped:{step}"
+
+
+def read_held(path: str) -> dict[str, dict]:
+    """{folder: {"kind", "why", ...}}: the folders a run left to a person."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return {r[1]: {"kind": r[2], "why": r[3], **json.loads(r[4])} for r in csv.reader(fh, delimiter="\t")
+                if len(r) > 4}  # fmt: skip
 
 
 def make_beets(settings, music_root: str, plugins: list[str] | None = None):

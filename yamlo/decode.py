@@ -136,9 +136,13 @@ def decode(root: str, out_tsv: str, workers: int = 4, leave_out: set[str] = froz
         why = " ".join((r.error or r.decode_error or "exit != 0").split())[:300]
         rows.append([r.path, r.size, r.codec, verdict, why])
     rows.sort()
+    write_rows(out_tsv, rows)
+    return len(results), sum(r.size for r in results), rows, stops
+
+
+def write_rows(out_tsv: str, rows: list[list]) -> None:
     os.makedirs(os.path.dirname(out_tsv) or ".", exist_ok=True)
     with open(out_tsv, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, delimiter="\t")
         w.writerow(["path", "size", "codec", "verdict", "error"])
         w.writerows(rows)
-    return len(results), sum(r.size for r in results), rows, stops

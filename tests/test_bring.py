@@ -191,7 +191,7 @@ def test_a_dsd_image_is_not_ticked_and_says_why(s):
     assert {f: (x["tracks"], x["unsplit"], x["pick"]) for f, x in new.items()} == {
         "Album": (3, False, True), "Album 2LP": (3, True, False), "Tracks": (3, False, True)}  # fmt: skip
     assert new["Album 2LP"]["adds"] is False and new["Album 2LP"]["copies"][0]["copies"] == 2
-    assert app.get("/downloads/Band").text.count("a disc image the import cannot split") == 1
+    assert app.get("/downloads/Band").text.count("a disc that neither plays whole nor can be cut") == 1
     # ticked by hand it still comes in; the split itself says no
     assert not can_split(str(image))
     with pytest.raises(RuntimeError, match="8-bit source"):
@@ -416,11 +416,12 @@ def test_an_import_from_links_never_writes_to_the_downloads(tmp_path):
     assert run_artist(s, "Fixture Artist", opts, say=said.append, lookups=NoNet()) == "ok", "\n".join(said)
     assert any(x.split("] ", 1)[1].startswith("links: ") for x in said)
     assert seen(down) == before
-    # what the library has is its own; the images are the seeded ones still
+    # what the library has is its own; the discs in one file wait uncut, the
+    # seeded files still
     theirs = {v[2] for v in before.values()}
     landed = [p for p in (tmp_path / "library").rglob("*") if p.suffix in (".flac", ".mp3", ".wv", ".m4a")]
-    assert len(landed) >= 15 and not theirs & {p.stat().st_ino for p in landed}
-    kept = tmp_path / "work" / "Fixture Artist" / "normalise" / "originals" / "Fixture Artist"
+    assert len(landed) == 7 and not theirs & {p.stat().st_ino for p in landed}
+    kept = tmp_path / "inbox" / "Fixture Artist"
     assert os.path.samefile(kept / "2001 - Image Album" / "image.flac", down / "2001 - Image Album" / "image.flac")
     assert os.path.samefile(top / "2008 - Linked" / "01 One.flac", other)
 

@@ -41,6 +41,7 @@ import mutagen as _mutagen
 
 from .. import db, library, tasks
 from ..text import AUDIO_EXTS, SKIP_DIRS, ext_of
+from ..wholes import store as wholes
 from . import parts
 
 log = logging.getLogger("yamlo.rebuild")
@@ -55,7 +56,7 @@ COVER_MAX = 40 << 20
 GONE_FEW, GONE_SHARE = 50, 0.1
 # the tasks after which the library may be another
 CHANGES = {"artist", "import-picks", "reimport", "undo", "rematch", "cover-apply", "delete-run", "intake",
-           "split-pair", "set-albumartist"}  # fmt: skip
+           "split-pair", "set-albumartist", "whole-rematch", "whole-undo"}  # fmt: skip
 SCRIPT = "rebuild.pyz"
 SCRIPT_MODULES = ("__init__.py", "audio.py", "text.py", "normalise/__init__.py", "normalise/pcm.py",
                   "rebuild/__init__.py", "rebuild/parts.py", "rebuild/run.py")  # fmt: skip
@@ -226,13 +227,14 @@ def script() -> bytes:
 # --- the task -------------------------------------------------------------------------------
 
 
-def album_folders(settings) -> set[str]:
+def album_folders(settings, conn=None) -> set[str]:
     base = os.path.normpath(str(settings.library_dir))
     b = sqlite3.connect(f"{Path(settings.beets_library).resolve().as_uri()}?mode=ro", uri=True, timeout=30)
     try:
         found = {os.path.dirname(library.path_of(r[0], base)) for r in b.execute("SELECT path FROM items")}
     finally:
         b.close()
+    found |= {a["folder"] for a in wholes.all_there(conn)} if conn is not None else set()
     inside = {d for d in found if d.startswith(base + os.sep)}
     return {d for d in inside if os.path.dirname(d) not in inside}  # a disc folder is its album's
 
@@ -257,7 +259,7 @@ def step_save(run: tasks.Run) -> dict:
     have: dict[str, dict] = defaultdict(dict)
     for r in conn.execute("SELECT path, folder, size, mtime, ino, audio, key FROM rebuild_files"):
         have[r["folder"]][r["path"]] = r
-    folders = album_folders(s)
+    folders = album_folders(s, conn)
     left = [d for d in have if d not in folders]
     if len(left) > max(GONE_FEW, GONE_SHARE * len(have)):
         raise tasks.Stopped(f"{len(left)} of {len(have)} album folders left beets' library at once: the records stay"

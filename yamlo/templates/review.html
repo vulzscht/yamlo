@@ -88,9 +88,12 @@
     </div>
     <div class="path">{{ c.rel or c.folder }}</div>
     <div class="muted" style="font-size: 13px">
-      {%- if f.files %}{{ f.files }} files{% endif %}{% if f.formats %} · {{ f.formats|join(", ") if f.formats is not string else f.formats }}{% endif %}{% if c.size %} · {{ c.size }}{% endif %}
+      {%- if f.discs %}{{ f.discs }} disc{{ "s" if f.discs != 1 }} in one file each, {{ f.files }} tracks{% elif f.files %}{{ f.files }} files{% endif %}{% if f.formats %} · {{ f.formats|join(", ") if f.formats is not string else f.formats }}{% endif %}{% if c.size %} · {{ c.size }}{% endif %}
       {%- if f.tag_album %} · tags say <b>{{ f.tag_artist }} – {{ f.tag_album }}</b>{% endif %}
       {%- if c.scans_total %} · {{ c.scans_total }} images{% endif %}</div>
+    {% if f.held %}<div class="held"><span class="pill warn">{{ {"spectrum": "possibly made from an MP3", "cannot-play": "cannot play from one file", "no-match": "release not sure"}.get(f.held.kind, f.held.kind) }}</span> {{ f.held.why }}
+      {% for x in f.held.files or [] %}{% if x.picture %}<details><summary>{{ x.name }}: ends at {{ "%.1f"|format((x.hz or 0) / 1000) }} kHz</summary><img src="/api/v1/albums/{{ c.id }}/spectrum/{{ loop.index0 }}" alt="Spectrogram of {{ x.name }}" loading="lazy" style="max-width: 100%"></details>{% endif %}{% endfor %}
+      {% if f.held.evidence %}<div class="muted" style="font-size: 12px">{{ f.held.evidence|join("; ") }}</div>{% endif %}</div>{% endif %}
     {% if f.error %}<div class="err">The tagger's lookup failed: {{ f.error }}</div>{% endif %}
 
     <div class="verdict">
@@ -166,6 +169,7 @@
         <button data-act="manual-open">by hand…</button>
       {% endif %}
       <button data-act="identify" {{ 'disabled' if c.tasks }}>identify again</button>
+      {% if f.discs and not locked %}<button data-act="cut" data-n="{{ f.discs }}" {{ 'disabled' if c.tasks }}>cut into tracks…</button>{% endif %}
       {% if imported %}
         <button class="danger" data-act="undo" {{ 'disabled' if c.tasks }}>undo the import</button>
       {% endif %}
@@ -339,6 +343,10 @@
       } else if (d.act === "identify") {
         const t = await call("POST", `/api/v1/albums/${encodeURIComponent(id)}/identify`, {}, { "idempotency-key": key() });
         msg.textContent = `identify: task ${t.task} queued`;
+      } else if (d.act === "cut") {
+        if (!confirm(`Cut the ${d.n} disc file(s) of this card into a file per track? They then take space of their own; the discs are set aside.`)) { b.disabled = false; return; }
+        const t = await call("POST", `/api/v1/albums/${encodeURIComponent(id)}/cut`, {}, { "idempotency-key": key() });
+        msg.textContent = `cut: task ${t.task} queued`;
       } else if (d.act === "undo" || d.act === "reimport") {
         const what = d.act === "undo" ? "Take this import back into the card's folder" : "Import this card again (an imported one is undone first)";
         if (!confirm(`${what}? This moves files on the share.`)) { b.disabled = false; return; }

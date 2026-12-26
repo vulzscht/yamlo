@@ -24,7 +24,7 @@
   @media (min-width: 641px) { .tools { position: sticky; top: 0; z-index: 5; } html { scroll-padding-top: 64px; } }
 </style>
 <nav class="menu" aria-label="Pages">
-  {% for path, name in [("/", "yamlo"), ("/workflow", "Workflow"), ("/queue", "Queue"), ("/downloads", "Downloads"), ("/cleanup", "Clean-up"), ("/review", "Review"), ("/library", "Library"), ("/split-albums", "Split albums"), ("/doubles", "Doubles"), ("/covers", "Covers"), ("/deletes", "Deletes"), ("/audit", "Audit"), ("/navidrome", "Navidrome"), ("/play", "Just play")] %}<a href="{{ path }}"{% if path == here %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
+  {% for path, name in [("/", "yamlo"), ("/workflow", "Workflow"), ("/queue", "Queue"), ("/downloads", "Downloads"), ("/cleanup", "Clean-up"), ("/skipped", "Skipped files"), ("/review", "Review"), ("/library", "Library"), ("/split-albums", "Split albums"), ("/doubles", "Doubles"), ("/covers", "Covers"), ("/deletes", "Deletes"), ("/audit", "Audit"), ("/navidrome", "Navidrome"), ("/play", "Just play")] %}<a href="{{ path }}"{% if path == here %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
 </nav>
 <div class="signin" role="alert" hidden><b>Your sign-in ran out.</b> Nothing you press here works until you sign in again.
   <button class="main" type="button">reload and sign in</button>

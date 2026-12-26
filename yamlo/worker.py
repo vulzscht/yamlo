@@ -50,6 +50,7 @@ from . import (
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
 from .rebuild import save as rebuild
 from .settings import Settings
+from .wholes import later as _later  # noqa: F401  (registers the kinds of the whole discs, their delete too)
 
 log = logging.getLogger("yamlo.worker")
 

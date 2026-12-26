@@ -94,7 +94,7 @@
       <div class="result" data-result aria-live="polite"></div>
       <div class="actions">
         <span class="muted">No cover can be set: the folder above is not there. Remove the album from beets' database (its rows only, no file is deleted); the next scan then shows it gone.</span>
-        <button data-forget="{{ r.path }}">plan the removal from beets…</button>
+        <button data-forget="{{ r.path }}" data-kind="{{ 'whole-remove' if r.album_id < 0 else 'library-remove' }}">plan the removal from the library…</button>
       </div>
       {% else %}
       <div class="tiles">
@@ -278,7 +278,7 @@
       if (card.classList.contains("busy")) return;
       card.classList.add("busy");
       try {
-        const j = await post("/api/v1/deletes/plan", { kind: "library-remove", target: b.dataset.forget });
+        const j = await post("/api/v1/deletes/plan", { kind: b.dataset.kind, target: b.dataset.forget });
         sayIn(card, `task ${j.task} plans it; run the removal on /deletes when it is planned.`, "ok");
       } catch (e) { card.classList.remove("busy"); sayIn(card, String(e.message || e), "bad"); }
     });

@@ -25,6 +25,7 @@ import os
 from . import db, library, rematch, tasks
 from .net import NetError
 from .pipeline import work_dir
+from .wholes import store as wholes
 
 KIND = "library-check"
 SAVE_EVERY = 25
@@ -94,13 +95,15 @@ def step_check(run: tasks.Run) -> dict:
     since = run.task["created"] if run.args.get("again") else None
     conn = library.connect_ro(path)
     try:
-        todo = [(aid, mbid) for aid, mbid in matched(conn) if due(state.get(str(aid)), mbid, since)]
+        whole = {a["id"]: a for a in map(wholes.view, wholes.all_there(run.conn)) if a["mb_albumid"]}
+        both = matched(conn) + [(aid, a["mb_albumid"]) for aid, a in whole.items()]
+        todo = [(aid, mbid) for aid, mbid in both if due(state.get(str(aid)), mbid, since)]
         n = 0
         for aid, mbid in todo:
             if run.stopping():
                 save(run.settings, state)
                 raise tasks.Interrupted()
-            a = library.album(conn, aid, base)
+            a = whole.get(aid) or library.album(conn, aid, base)
             if a is None:
                 continue
             try:
@@ -137,6 +140,9 @@ def report(settings, lib_path, conn=None) -> dict:
     try:
         rows = {r["id"]: r for r in library.search(lc, "", 100_000, base)}
         total = len(matched(lc))
+        for a in map(wholes.summary, wholes.all_there(conn)) if conn is not None else ():
+            rows[a["id"]] = a
+            total += bool(a["mb_albumid"])
     finally:
         lc.close()
     as_is = [r for r in rows.values() if not r.get("mb_albumid")]

@@ -275,6 +275,46 @@ MIGRATIONS = [
     CREATE INDEX rebuild_files_ino ON rebuild_files (ino);
     CREATE INDEX rebuild_files_key ON rebuild_files (key);
     """,
+    # the whole-disc albums (wholes/): one file per disc and a cue, which
+    # beets does not hold. info: the release's details; discs: each file or
+    # group of loose tracks, with its tracks. Everywhere else an album here
+    # is known by the negative of its id.
+    """
+    CREATE TABLE wholes (
+        id INTEGER PRIMARY KEY,
+        folder TEXT NOT NULL,
+        albumartist TEXT NOT NULL DEFAULT '',
+        album TEXT NOT NULL DEFAULT '',
+        year INTEGER,
+        release_id TEXT NOT NULL DEFAULT '',
+        artist_folder TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'there',
+        info TEXT NOT NULL DEFAULT '{}',
+        discs TEXT NOT NULL DEFAULT '[]',
+        who TEXT NOT NULL DEFAULT '',
+        added TEXT NOT NULL,
+        updated TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX wholes_folder ON wholes (folder) WHERE state = 'there';
+    CREATE INDEX wholes_release ON wholes (release_id, state);
+    """,
+    # files an import leaves out: a spare copy of a track there is as FLAC
+    # (spares.py), and a person's word on one ("kept": never marked again)
+    """
+    CREATE TABLE skips (
+        path TEXT PRIMARY KEY,
+        artist TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        better TEXT NOT NULL DEFAULT '',
+        why TEXT NOT NULL DEFAULT '',
+        size INTEGER NOT NULL DEFAULT 0,
+        was TEXT NOT NULL DEFAULT '',
+        who TEXT NOT NULL DEFAULT '',
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX skips_artist ON skips (artist, state);
+    """,
 ]
 
 

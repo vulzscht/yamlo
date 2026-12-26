@@ -19,7 +19,8 @@ network), then written in one transaction:
 - the card's `mb` and `discogs` candidates, replaced (fields, evidence,
   rank);
 - for an auto verdict, a pick (auto, who "identify"), only when the card has
-  no pick and is waiting: a person's pick is never replaced.
+  no pick and is waiting: a person's pick is never replaced. A folder the
+  import left to a person (facts "held") never gets one.
 The card's version is bumped and its status refreshed.
 
 Resumable: a card whose verdict carries this task's id is not decided again,
@@ -120,7 +121,7 @@ def _evidence(e: dict) -> dict:
 def write(conn, aid: str, out: dict, task_id: int) -> bool:
     """One card's verdict, candidates and (maybe) pick; True when a pick was
     set. Inside the caller's transaction."""
-    row = conn.execute("SELECT verdict, status FROM albums WHERE id = ?", (aid,)).fetchone()
+    row = conn.execute("SELECT verdict, status, facts FROM albums WHERE id = ?", (aid,)).fetchone()
     old = json.loads(row["verdict"] or "{}")
     verdict = {"kind": out["verdict"], "reason": out["why"], "source": SOURCE, "editions": out["editions"],
                "links": out["links"], "artist": out["artist"], "artist_why": out["artist_why"],
@@ -149,7 +150,7 @@ def write(conn, aid: str, out: dict, task_id: int) -> bool:
         )  # fmt: skip
         seen.add((source, rid))
     pick_set = False
-    if out["verdict"] == "auto" and row["status"] == "waiting":
+    if out["verdict"] == "auto" and row["status"] == "waiting" and not json.loads(row["facts"] or "{}").get("held"):
         has_pick = conn.execute("SELECT 1 FROM picks WHERE album_id = ?", (aid,)).fetchone()
         if has_pick is None:
             r = picked_rel[0] if picked_rel else {}

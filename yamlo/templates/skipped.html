@@ -1,0 +1,81 @@
+{% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
+{% macro size(n) %}{% if n >= 1e9 %}{{ "%.1f"|format(n / 1e9) }} GB{% else %}{{ "%.1f"|format(n / 1e6) }} MB{% endif %}{% endmacro -%}
+{% macro files(n) %}{{ "{:,}".format(n) }} file{{ "" if n == 1 else "s" }}{% endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo skipped files</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --warn: #b54708; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1300px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 26px 0 6px; }
+    .muted { color: var(--muted); }
+    .bad { color: var(--bad); } .ok { color: var(--ok); } .warn { color: var(--warn); }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    th { font-weight: 600; font-size: 13px; color: var(--muted); }
+    td.n, th.n { text-align: right; white-space: nowrap; overflow-wrap: normal; }
+    .wrap { overflow-x: auto; }
+    a { color: inherit; }
+    summary { cursor: pointer; margin-top: 8px; }
+    #msg { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+{{ menu("/skipped") }}
+<main>
+  <h1>Skipped files{% if artist %}: {{ artist }}{% endif %}</h1>
+  <p class="muted"><a href="/">yamlo</a> · spare copies beside a sound FLAC of the same track{% if artist %} · <a href="/skipped">every artist</a>{% endif %}</p>
+  <div class="tools"><span class="warn">{{ files(s.marked.files) }} marked to be skipped ({{ size(s.marked.bytes) }})</span> · <span>{{ files(s.removed.files) }} removed ({{ size(s.removed.bytes) }})</span> <span id="msg" class="muted"></span></div>
+  {{ how([
+  "An ALAC, MP3 or other lossy file beside a FLAC of the same track is a spare copy. The import finds it.",
+  "<b>Marked</b>: it came from a torrent, or that is not sure. The file stays as it is, and no import or scan takes it.",
+  "<b>unmark</b> makes it count again: the next import takes it like any other file, and it is not marked a second time.",
+  "<b>Removed</b>: it came from anywhere else. It is gone; the FLAC listed with it is what stayed."],
+  note="A spare copy beside a damaged FLAC is neither marked nor removed.") }}
+  {% if not s.artists %}<p class="muted">No spare copies{% if artist %} of {{ artist }}{% endif %} so far.</p>{% endif %}
+  {% for a in s.artists %}
+  <h2>{{ a.artist }}</h2>
+  {% if a.marked %}<div class="wrap"><table>
+    <tr><th>marked</th><th>the better file</th><th>why</th><th class="n">size</th><th></th></tr>
+    {% for r in a.marked %}<tr><td>{{ r.file }}</td><td>{{ r.better_file }}</td><td class="muted">{{ r.why }}</td><td class="n">{{ size(r.size) }}</td>
+      <td class="n"><button data-path="{{ r.path }}"{% if r.task %} disabled{% endif %}>{{ "unmarking…" if r.task else "unmark" }}</button></td></tr>
+    {% endfor %}
+  </table></div>{% endif %}
+  {% if a.removed %}<details{% if not a.marked %} open{% endif %}><summary>{{ files(a.removed|length) }} removed</summary><div class="wrap"><table>
+    <tr><th>removed</th><th>what stayed</th><th>why</th><th class="n">size</th><th>when</th></tr>
+    {% for r in a.removed %}<tr><td>{{ r.file }}</td><td>{{ r.better_file }}</td><td class="muted">{{ r.why }}</td><td class="n">{{ size(r.size) }}</td><td class="n muted">{{ r.updated[:16]|replace("T", " ") }}</td></tr>
+    {% endfor %}
+  </table></div></details>{% endif %}
+  {% endfor %}
+  <p class="muted">{{ who }}</p>
+</main>
+<script>
+  const msg = document.getElementById("msg");
+  const say = (text, bad) => { msg.textContent = text; msg.className = bad ? "bad" : "muted"; };
+  async function follow(task) {
+    for (;;) {
+      const t = await (await fetch(`/api/v1/tasks/${task}`)).json();
+      if (t.state === "done") return location.reload();
+      if (["stopped", "failed", "cancelled"].includes(t.state)) return say(t.error || t.note || t.state, true);
+      say(`task ${task} is ${t.state}…`);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  document.querySelectorAll("button[data-path]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    const r = await fetch("/api/v1/skipped/unmark", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: b.dataset.path }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) follow(j.task); else { b.disabled = false; say(j.detail || r.status, true); }
+  }));
+</script>
+</body>
+</html>

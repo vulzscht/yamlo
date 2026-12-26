@@ -46,7 +46,7 @@
 {{ menu("/workflow") }}
 <main>
   <h1>Workflow</h1>
-  <p class="muted">How a download becomes an album of the library. A shaded box opens the page where that step is done or seen. A disc in one file is never cut into tracks.</p>
+  <p class="muted">How a download becomes an album of the library. A shaded box opens the page where that step is done or seen. A disc in one file stays whole; only you can have it cut, from its Review card.</p>
   {% for p in scheme %}<div class="part">
   {% if p.columns %}<div class="columns">{% for c in p.columns %}<section class="column"><h2>{{ c.title }}</h2>{{ draw(c.boxes) }}</section>{% endfor %}</div>{% else %}{{ draw(p.boxes) }}{% endif %}
   </div>{% endfor %}

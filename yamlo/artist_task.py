@@ -77,6 +77,7 @@ def setup(run: tasks.Run, first: str) -> None:
         p = Pipeline(s, artist, opts, out, say=lambda m: log.info("%s", m))
     except SystemExit as e:  # a plan's output under the music root, ...
         raise tasks.Stopped(str(e)) from None
+    p.conn = run.conn
     run.ctx["p"] = p
     if not opts.plan:
         set_artist(run.conn, artist, f"running:{first}", "", run.id)

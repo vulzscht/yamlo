@@ -91,6 +91,7 @@ from .net import COVERARTARCHIVE, NetError
 from .review import UUID, Refused
 from .text import AUDIO_EXTS, COVER_NAMES, IMAGE_EXTS, SKIP_DIRS, ext_of
 from .thumbs import mended
+from .wholes import store as wholes
 
 log = logging.getLogger("yamlo.covers")
 
@@ -166,6 +167,15 @@ def beets_albums(path, album_id: int | None = None, base: str = "") -> list[dict
         else:
             a["folder"] = os.path.dirname(a["artpath"]) if a["artpath"] else ""
     return [albums[k] for k in sorted(albums)]
+
+
+def albums_of(conn, settings, album_id: int | None = None) -> list[dict]:
+    """The library's albums: beets', and those kept as whole discs."""
+    if album_id is not None and wholes.is_whole(album_id):
+        a = wholes.get(conn, album_id)
+        return [wholes.cover_view(a)] if a else []
+    out = beets_albums(settings.beets_library, album_id, str(settings.library_dir or ""))
+    return out + ([wholes.cover_view(a) for a in wholes.all_there(conn)] if album_id is None else [])
 
 
 def md5_of(path: str) -> str:
@@ -535,7 +545,7 @@ def same_images(currents: dict[int, dict]) -> dict[int, list[int]]:
 
 def rescan_one(conn, settings, aid: int) -> None:
     """One album again (after an apply), against the others' stored md5s."""
-    albums = beets_albums(settings.beets_library, aid, str(settings.library_dir or ""))
+    albums = albums_of(conn, settings, aid)
     if not albums:
         return
     a = albums[0]
@@ -551,7 +561,7 @@ def rescan_one(conn, settings, aid: int) -> None:
 
 
 def step_local(run: tasks.Run) -> dict:
-    albums = beets_albums(run.settings.beets_library, base=str(run.settings.library_dir or ""))
+    albums = albums_of(run.conn, run.settings)
     known = stored(run.conn)
     downloads = run.settings.downloads_dir
     index = downloads_dirs(downloads)
@@ -606,7 +616,7 @@ def step_new(run: tasks.Run) -> dict:
     base = str(run.settings.library_dir or "")
     if base and not os.path.isdir(base):
         raise tasks.Stopped("the library folder is not there: is the music share mounted?")
-    albums = beets_albums(run.settings.beets_library, base=base)
+    albums = albums_of(run.conn, run.settings)
     todo = unlisted(run.conn, albums)
     known = stored(run.conn)
     ids = {a["id"] for a in albums}
@@ -651,7 +661,7 @@ def queue_new(conn, settings, who: str = "") -> int | None:
     if last and last["state"] != "done":
         if datetime.now(UTC) - datetime.fromisoformat(last["updated"]) < timedelta(hours=NEW_AGAIN_HOURS):
             return None
-    albums = beets_albums(path, base=base)
+    albums = albums_of(conn, settings)
     if not unlisted(conn, albums) and have <= {a["id"] for a in albums}:
         return None
     return tasks.enqueue(conn, NEW, {}, who=who)
@@ -757,8 +767,7 @@ def step_lookup(run: tasks.Run) -> dict:
         rows = run.conn.execute("SELECT * FROM covers WHERE album_id = ?", (int(only),)).fetchall()
     else:
         rows = run.conn.execute("SELECT * FROM covers WHERE state = 'odd' ORDER BY album_id").fetchall()
-    albums = {a["id"]: a for a in beets_albums(s.beets_library, int(only) if only is not None else None,
-                                               str(s.library_dir or ""))}  # fmt: skip
+    albums = {a["id"]: a for a in albums_of(run.conn, s, int(only) if only is not None else None)}
     client = client_for(s)
     client.intervals.update(cover_lookup.INTERVALS)
     asked = found = skipped = errors = 0
@@ -1150,14 +1159,15 @@ def step_apply(run: tasks.Run) -> dict:
     if choice.get("kind") == "keep":
         keep(run.conn, aid, who, run.id)
         return {"kept": True}
-    albums = beets_albums(s.beets_library, aid, str(s.library_dir or ""))
+    albums = albums_of(run.conn, s, aid)
     if not albums:
         raise tasks.Stopped(f"album {aid} is not in beets' library")
     a = albums[0]
     folder = a["folder"]
     if not folder or not os.path.isdir(folder):
         raise tasks.Stopped(f"the album's folder is not there: {folder}")
-    audio = [p for p in a["items"] if os.path.isfile(p)]
+    # a disc in one file is never written to: its cover is the file beside it
+    audio = [] if a.get("whole") else [p for p in a["items"] if os.path.isfile(p)]
     # a hard-linked file is left as it is: its other name may be a seeding torrent's data
     linked = [p for p in audio if os.stat(p).st_nlink > 1]
     row = run.conn.execute("SELECT candidates FROM covers WHERE album_id = ?", (aid,)).fetchone()
@@ -1204,7 +1214,7 @@ def step_apply(run: tasks.Run) -> dict:
             refused.append({"file": os.path.basename(p), "rule": str(e)})
         except Exception as e:  # noqa: BLE001 -- one file's failure is recorded, the others go on
             failed.append({"file": os.path.basename(p), "error": type(e).__name__})
-    beets_note = "unchanged" if new_art == (old or None) else sync_artpath(s, aid, new_art)
+    beets_note = "unchanged" if a.get("whole") or new_art == (old or None) else sync_artpath(s, aid, new_art)
     result = {"cover": new_art, "bytes": len(data) if data else 0, "kept_as": kept, "files": len(audio),
               "embedded": written, "refused": refused, "failed": failed, "beets_artpath": beets_note}  # fmt: skip
     if linked and choice.get("kind") != "embedded":

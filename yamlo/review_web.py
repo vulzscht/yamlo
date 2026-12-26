@@ -37,6 +37,7 @@ from .identify import task as identify_task
 from .identify.artist_first import disc_set
 from .review import Refused
 from .text import IMAGE_EXTS, SKIP_DIRS, ext_of
+from .wholes import review as wholes
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
@@ -58,7 +59,7 @@ CARD_SQL = """SELECT a.*, p.kind AS p_kind, p.value AS p_value, p.auto AS p_auto
                      p.who AS p_who, p.at AS p_at
               FROM albums a LEFT JOIN picks p ON p.album_id = a.id"""
 FROM = " FROM albums a LEFT JOIN picks p ON p.album_id = a.id"
-TASK_KINDS = ("identify", picks.KIND, "undo", "reimport")
+TASK_KINDS = ("identify", picks.KIND, "undo", "reimport", wholes.CUT)
 
 
 def connect(path) -> object:
@@ -693,6 +694,40 @@ def register(app: FastAPI, settings, status, who) -> None:
 
             what = ",".join(sorted(body.albums)) if body.albums else (body.artist or "*")
             return idempotent(c, idempotency_key, f"POST /picks/import {what}", create)
+        finally:
+            c.close()
+
+    @app.get("/api/v1/albums/{aid}/spectrum/{n}")
+    def api_spectrum(aid: str, n: int) -> FileResponse:
+        """The spectrogram of the n-th file that made the import leave the
+        folder to a person."""
+        c = conn()
+        try:
+            held = json.loads(read_card(c, aid)["facts"] or "{}").get("held") or {}
+        finally:
+            c.close()
+        pics = [f.get("picture") or "" for f in held.get("files") or []]
+        if not 0 <= n < len(pics) or not os.path.isfile(pics[n]):
+            return JSONResponse({"detail": "no such spectrogram"}, status_code=404)
+        return FileResponse(pics[n], media_type="image/png")
+
+    @app.post("/api/v1/albums/{aid}/cut")
+    def api_cut(aid: str, request: Request, dry_run: bool = False,
+                idempotency_key: str | None = Header(None)) -> dict:  # fmt: skip
+        """A cut task: the card's discs in one file each become a file per
+        track, the originals set aside. Only for a card that waits."""
+        c = conn()
+        try:
+            r = read_card(c, aid)
+            facts = json.loads(r["facts"] or "{}")
+            if r["status"] in picks.DONE or not facts.get("discs"):
+                raise Refused("nothing-to-cut", "the card has no disc in one file that waits")
+            if open_tasks(c).get(aid):
+                raise Refused("task-open", "the card has a task open")
+            if dry_run:
+                return {"dry_run": True, "kind": wholes.CUT, "album": aid, "discs": facts["discs"]}
+            return idempotent(c, idempotency_key, f"POST /albums/{aid}/cut",
+                              lambda: (wholes.queue_cut(c, aid, who(request)), who(request)))  # fmt: skip
         finally:
             c.close()
 

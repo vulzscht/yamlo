@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import mutagen
 
-from . import cleanup, copies, db, deletes, library, links, tasks
+from . import cleanup, copies, db, deletes, library, links, spares, tasks
 from . import library_files as lf
 from .artists import measure, skipped
 from .audio import flac_short, wv_image
@@ -47,6 +47,7 @@ from .normalise.plan import Facts, find_images
 from .pipeline import Locked, lock, lock_holder, work_dir
 from .play import FRAMES, _starts
 from .text import AUDIO_EXTS, LOSSLESS_CODECS, SKIP_DIRS, ext_of, junk_name, read_tags
+from .wholes import store as wholes
 
 COMPARE, BRING, DELETE = "compare", "bring", "replaced"
 NEAR = 4.0  # seconds two lengths of one track may differ
@@ -179,6 +180,27 @@ def landed(settings, artist: str) -> tuple[set[str], set[str]]:
 def in_library(settings, artist: str) -> list[dict]:
     """The library's tracks by the artist, and what the artist's imports
     brought under other names: title, seconds, lossless, path."""
+    return in_beets(settings, artist) + in_discs(settings, artist)
+
+
+def in_discs(settings, artist: str) -> list[dict]:
+    """`in_library` of the albums kept as whole discs."""
+    want, out = norm(artist), []
+    if not settings.app_db or not os.path.isfile(settings.app_db):
+        return out
+    conn = db.connect(settings.app_db)
+    try:
+        for a in wholes.all_there(conn):
+            mine = a["artist_folder"] == artist or norm(a["albumartist"]) == want
+            out += [{"key": title_key(t["title"] or ""), "seconds": t["length"] or 0, "path": t["path"],
+                     "lossless": ext_of(t["path"]) != "mp3"}
+                    for t in wholes.items(a) if mine or norm(t["artist"] or "") == want]  # fmt: skip
+    finally:
+        conn.close()
+    return out
+
+
+def in_beets(settings, artist: str) -> list[dict]:
     path = settings.beets_library
     if not path or not os.path.isfile(path):
         return []
@@ -383,7 +405,7 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
             "fresh": fresh, "other_length": other, "mends": mends,
             "adds": False, "here": bool(r["files"]) and all(a["ino"] in there for a in r["files"]),
         })  # fmt: skip
-    # an image the import cannot split would stop it: such a release adds nothing
+    # a disc that neither plays whole nor can be cut would wait in Review: it adds nothing
     lacking = [[] if r["unsplit"] else x for r, x in zip(new, lacking, strict=True)]
     for i in suggest(lacking, [r["tracks"] for r in out_new], {i for i, r in enumerate(out_new) if r["here"]}):
         out_new[i]["adds"] = not out_new[i]["here"] and not out_new[i]["unfinished"]
@@ -537,8 +559,8 @@ def choose(conn, settings, artist: str, bring: list[str], drop: list[str]) -> di
             "lost": {f: v for f, v in lost.items() if v}}  # fmt: skip
 
 
-def link_tree(src: str, dst: str) -> int:
-    """`dst` as hard links of every file of `src`; how many."""
+def link_tree(src: str, dst: str, skip: set[str] = frozenset()) -> int:
+    """`dst` as hard links of every file of `src` but those to skip; how many."""
     n = 0
     for dp, dns, fns in os.walk(src):
         dns[:] = [d for d in _dirs(dns) if not os.path.islink(os.path.join(dp, d))]
@@ -546,7 +568,7 @@ def link_tree(src: str, dst: str) -> int:
         os.makedirs(to, exist_ok=True)
         for f in fns:
             p = os.path.join(dp, f)
-            if lf.clutter(f) or os.path.islink(p):
+            if lf.clutter(f) or os.path.islink(p) or p in skip:
                 continue
             if f.lower().endswith(UNFINISHED):
                 raise tasks.Stopped(f"not downloaded to the end: {p}")
@@ -641,6 +663,7 @@ def step_bring(run: tasks.Run) -> dict:
         shutil.rmtree(hold)
     there = {links.inode(st) for st in links.linked_audio(top).values()} if os.path.isdir(top) else set()
     files = done = 0
+    skip = spares.marked(run.conn)  # copies of tracks there are as FLAC
     for n, rel in enumerate(a["bring"]):
         if run.stopping():
             raise tasks.Interrupted()
@@ -648,10 +671,10 @@ def step_bring(run: tasks.Run) -> dict:
             src = inside(down, rel)
         except ValueError as e:
             raise tasks.Stopped(f"{e}; compare again") from None
-        audio = [st for p, st in cleanup.files_of(src).items() if cleanup._is_audio(p)]
+        audio = [st for p, st in cleanup.files_of(src).items() if cleanup._is_audio(p) and p not in skip]
         if audio and all(links.inode(st) in there for st in audio):
             continue  # brought in before the worker restarted
-        files += link_tree(src, os.path.join(hold, str(n)))
+        files += link_tree(src, os.path.join(hold, str(n)), skip)
         dst = free_name(os.path.join(top, rel))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.rename(os.path.join(hold, str(n)), dst)

@@ -45,10 +45,13 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import db, library, rematch, split_pair, splits, suspects
+from . import db, library, rematch, split_pair, splits, suspects, tasks
 from .net import NetError
 from .review import Refused
 from .review_web import idempotent
+from .wholes import file as filing
+from .wholes import later
+from .wholes import store as wholes
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
@@ -90,7 +93,19 @@ def register(app: FastAPI, settings, status, who) -> None:
             raise Refused("no-library", "beets' library database is not there", 503)
         return library.connect_ro(path)
 
+    def whole(album_id: int) -> dict:
+        c = conn()
+        try:
+            a = wholes.get(c, album_id)
+        finally:
+            c.close()
+        if a is None:
+            raise Refused("no-such-album", f"no whole-disc album {album_id}", 404)
+        return a
+
     def one(album_id: int) -> dict:
+        if wholes.is_whole(album_id):
+            return wholes.view(whole(album_id))
         c = lib()
         try:
             a = library.album(c, album_id, base)
@@ -111,11 +126,16 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     @app.get("/api/v1/library/albums")
     def api_albums(query: str = "", limit: int = 100) -> list[dict]:
-        c = lib()
+        """beets' albums and those kept as whole discs (`whole`, a negative id)."""
+        limit = max(1, min(limit, 1000))
+        c, own = lib(), conn()
         try:
-            return library.search(c, query, max(1, min(limit, 1000)), base)
+            both = library.search(c, query, limit, base) + wholes.search(own, query, limit)
         finally:
             c.close()
+            own.close()
+        both.sort(key=lambda a: ((a.get("albumartist") or "").casefold(), (a.get("album") or "").casefold()))
+        return both[:limit]
 
     @app.get("/api/v1/library/albums/{album_id}")
     def api_album(album_id: int) -> dict:
@@ -129,6 +149,7 @@ def register(app: FastAPI, settings, status, who) -> None:
         rid = rematch.release_id(body.release)
         if not rid:
             raise Refused("bad-release", "a MusicBrainz or Discogs release id or release link", 422)
+        disc = whole(album_id) if wholes.is_whole(album_id) else None
         a = one(album_id)
         if dry_run or body.dry_run:
             try:
@@ -136,16 +157,62 @@ def register(app: FastAPI, settings, status, who) -> None:
             except NetError as e:
                 where = "Discogs" if rematch.is_discogs(rid) else "MusicBrainz"
                 raise Refused(f"{where.lower()}-unreachable", f"{where} release {rid}: {e}", 502) from None
+            if disc:
+                rel, raw = later.shaped(disc, rel), rel
+                c = conn()
+                try:
+                    why = later.refusal(c, disc, rel)
+                finally:
+                    c.close()
+                return {"dry_run": True, **rematch.diff(a, raw if isinstance(rel, str) else rel), "refused": why}
             return {"dry_run": True, **rematch.diff(a, rel), "refused": rematch.refusal(settings, a)}
         c = conn()
         try:
 
             def create():
                 not_busy(c, album_id)
+                if disc:
+                    return later.queue(c, later.REMATCH, album_id, who(request), release=rid), who(request)
                 opts = {"keep_titles": True} if body.keep_titles and rematch.is_discogs(rid) else {}
                 return rematch.queue(c, album_id, rid, who=who(request), **opts), who(request)
 
             return idempotent(c, idempotency_key, f"POST /library/albums/{album_id}/rematch {rid}", create)
+        finally:
+            c.close()
+
+    @app.post("/api/v1/library/albums/{album_id}/undo")
+    def api_undo(album_id: int, request: Request, idempotency_key: str | None = Header(None)) -> dict:
+        """A whole-disc album back in the inbox, for another pick (a task)."""
+        if not wholes.is_whole(album_id):
+            raise Refused("not-whole", "an album of beets is taken back from its review card", 422)
+        whole(album_id)
+        c = conn()
+        try:
+
+            def create():
+                not_busy(c, album_id)
+                return later.queue(c, later.UNDO, album_id, who(request)), who(request)
+
+            return idempotent(c, idempotency_key, f"POST /library/albums/{album_id}/undo", create)
+        finally:
+            c.close()
+
+    @app.post("/api/v1/library/albums/{album_id}/remove")
+    def api_remove(album_id: int, request: Request, idempotency_key: str | None = Header(None)) -> dict:
+        """The plan of a whole-disc album's delete; a person runs it on
+        /deletes. The downloads keep the discs."""
+        if not wholes.is_whole(album_id):
+            raise Refused("not-whole", "only an album kept as whole discs", 422)
+        whole(album_id)
+        c = conn()
+        try:
+
+            def create():
+                not_busy(c, album_id)
+                args = {"kind": filing.REMOVE, "target": str(album_id)}
+                return tasks.enqueue(c, "delete-plan", args, who=who(request)), who(request)
+
+            return idempotent(c, idempotency_key, f"POST /library/albums/{album_id}/remove", create)
         finally:
             c.close()
 
@@ -227,6 +294,8 @@ def register(app: FastAPI, settings, status, who) -> None:
         value = body.value.strip()
         if not value:
             raise Refused("bad-value", "an album artist is needed", 422)
+        if wholes.is_whole(album_id):
+            raise Refused("whole", "whole discs: their album artist comes from the release (re-match)", 422)
         a = one(album_id)
         if dry_run or body.dry_run:
             return {"dry_run": True, "album": album_id, "value": value, "now": a.get("albumartist"),

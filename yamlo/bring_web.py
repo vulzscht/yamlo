@@ -14,6 +14,7 @@ Nothing is deleted here: old releases are set aside, and their delete
 (`replaced`) is run by a person on /deletes, once the import is through."""
 
 import json
+from collections import Counter
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -21,7 +22,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from . import bring, bring_folders, db, tasks
+from . import bring, bring_folders, db, spares, tasks
 from .review import Refused
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -61,7 +62,7 @@ def _said(new: list[dict], i: int) -> dict:
     """In words, how a release differs from the copies that are ticked."""
     ranges, lines, more = [], [], []
     if new[i].get("unsplit"):
-        lines.append(("warn", "a disc image the import cannot split: it would stop there", ""))
+        lines.append(("warn", "a disc that neither plays whole nor can be cut: it would wait in Review", ""))
     for c in new[i].get("copies", []):
         if c["range"] is not None:
             ranges.append(c["range"])
@@ -130,7 +131,7 @@ def register(app: FastAPI, settings, status, who) -> None:
             "also": json.loads(r["also"]) if r else [], "updated": r["updated"] if compared else "",
             "summary": json.loads(r["summary"]) if compared else None,
             "result": json.loads(r["result"]) if compared else None, "open": waiting,
-            "block": block,
+            "block": block, "spares": dict(Counter(r["state"] for r in spares.rows(c, artist))),
         }  # fmt: skip
 
     @app.get("/downloads", response_class=HTMLResponse, include_in_schema=False)
@@ -178,7 +179,7 @@ def register(app: FastAPI, settings, status, who) -> None:
         the titles neither the old folder nor the library has, `adds` whether
         that makes it worth having beside the old folder, `pick` the one copy
         of each album to take, `unsplit` whether it has a disc image the import
-        cannot split (never picked), `copies` its discs against the copies in other
+        can neither play whole nor cut (never picked), `copies` its discs against the copies in other
         releases: dynamic range in dB, whether `than` (a number in `new`) is
         the same master, seconds missing, titles only this one has. `old`: the
         artist's own releases, a row per track: title, the numbers of the
