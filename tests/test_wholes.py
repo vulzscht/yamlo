@@ -192,6 +192,7 @@ def test_the_discs_go_in_as_the_links_they_were(s, tmp_path):
     assert os.path.samefile(album / "CD1.wav", src / "CD1" / "disc.wav")
     assert {p: (p.stat().st_ino, p.read_bytes()) for p in before} == before
     text = (album / "CD2.cue").read_text()
+    assert text.startswith(f'REM MUSICBRAINZ_ALBUMID "{ONE}"\n') and "ALBUMVERSION" not in text
     assert 'REM DATE "1975"\nREM DISCNUMBER 2\nREM TOTALDISCS 2\nPERFORMER "The Band"\nTITLE "Real Title"\n' in text
     got = parse_cue_text(text)["files"][0]
     assert got["file"] == "CD2.wav"
@@ -250,7 +251,8 @@ def test_a_mixed_release_is_one_album_and_the_seeded_track_is_not_written(s):
 
     m = MediaFile(album / "2-01 Bonus.flac")
     assert (m.title, m.album, m.albumartist, m.disc, m.track, m.year) == ("Bonus", "Real Title", "The Band", 2, 1, 1975)
-    assert not m.mb_albumid and os.stat(album / "2-01 Bonus.flac").st_nlink == 1
+    assert m.mb_albumid == ONE and not m.albumdisambig  # as the cue beside it says
+    assert os.stat(album / "2-01 Bonus.flac").st_nlink == 1
 
 
 def subprocess_flac(wav):
@@ -428,6 +430,55 @@ def test_another_release_rewrites_the_cues_only(s, filed):
     from yamlo import cards
 
     assert [p["folder"] for p in cards.missing(c, s, "Band")] == [str(back)]
+
+
+def test_two_editions_say_which_they_are(s, filed):
+    c, aid, rel = filed
+    disc(s.downloads_dir / "Second" / "CD1")
+    _, unit = bring(s, "Second")
+    r = parts.read(str(unit))
+    pl = picks.Place("Band", str(s.work_dir / "Band"))
+
+    def put(rid, catno):
+        other = release(rid, catno=catno)
+        return store.get(c, filing.put(c, s, pl, r, parts.lay(r.parts, other), other, "me"))
+
+    a = put("discogs:42", "XYZ-9")
+    assert a["folder"].endswith("/1975 - Real Title [XYZ-9]")
+    text = open(os.path.join(a["folder"], "Real Title.cue")).read()
+    assert text.startswith('REM ALBUMVERSION "XYZ-9"\nREM DATE') and "ALBUMID" not in text
+    assert "ALBUMVERSION" not in open(os.path.join(store.get(c, aid)["folder"], "CD1.cue")).read()
+    # onto a release of MusicBrainz: both lines
+    filing.rematch(c, s, store.public(a["id"]), release(TWO, catno="NEW-1"), "me", 7)
+    a = store.get(c, store.public(a["id"]))
+    text = open(os.path.join(a["folder"], "Real Title.cue")).read()
+    assert text.startswith(f'REM MUSICBRAINZ_ALBUMID "{TWO}"\nREM ALBUMVERSION "NEW-1"\n'), text
+    assert not filing.verify(a)
+
+
+def test_cues_of_before_are_renewed_once_and_changed_ones_left(s, filed, monkeypatch):
+    from yamlo import navidrome
+    from yamlo.wholes import later
+
+    c, aid, _ = filed
+    a = store.get(c, aid)
+    cd1, cd2 = (os.path.join(a["folder"], d["cue"]) for d in a["discs"])
+    new = open(cd1).read()
+    with open(cd1, "w") as fh:
+        fh.write(filing.cue_text(a, a["discs"][0], 2, ids=False))
+    with open(cd2, "a") as fh:
+        fh.write("REM mine\n")
+    mine, sound = open(cd2).read(), [os.stat(p).st_mtime_ns for p in store.files(a)]
+    asked = []
+    monkeypatch.setattr(navidrome, "request_scan", lambda *a, **k: asked.append(1))
+    for n, cues in ((1, 1), (1, 0)):
+        t = tasks.enqueue(c, later.CUES, {}, who="me")
+        Worker(s, name="w").run_once()
+        assert tasks.get(c, t)["state"] == "done" and len(asked) == n
+        said = [r["result"] for r in c.execute("SELECT result FROM task_steps WHERE task_id = ?", (t,))]
+        assert json.loads(said[0])["cues"] == cues
+    assert open(cd1).read() == new and open(cd2).read() == mine
+    assert [os.stat(p).st_mtime_ns for p in store.files(a)] == sound
 
 
 def test_another_release_that_does_not_fit_changes_nothing(s, filed):
