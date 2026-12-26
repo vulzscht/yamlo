@@ -258,6 +258,23 @@ MIGRATIONS = [
         updated TEXT NOT NULL
     );
     """,
+    # the files of the library as their rebuild records have them
+    # (rebuild/save.py): what to look at again, and each one's audio
+    """
+    CREATE TABLE rebuild_files (
+        path TEXT PRIMARY KEY,
+        folder TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        ino INTEGER NOT NULL,
+        audio INTEGER NOT NULL DEFAULT 0,
+        key TEXT NOT NULL DEFAULT '',
+        samples INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX rebuild_files_folder ON rebuild_files (folder);
+    CREATE INDEX rebuild_files_ino ON rebuild_files (ino);
+    CREATE INDEX rebuild_files_key ON rebuild_files (key);
+    """,
 ]
 
 

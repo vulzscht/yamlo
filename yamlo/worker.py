@@ -48,6 +48,7 @@ from . import (
     tasks,
 )
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)
+from .rebuild import save as rebuild
 from .settings import Settings
 
 log = logging.getLogger("yamlo.worker")
@@ -59,6 +60,7 @@ SCHEDULES = {
     "audit": (audit.KIND, audit.SCHEDULE_MINUTES, audit.configured),
     "cards": (cards.KIND, cards.SCHEDULE_MINUTES, cards.configured),
     "play": (play.MARKED, play.SCHEDULE_MINUTES, play.configured),
+    "rebuild": (rebuild.KIND, rebuild.SCHEDULE_MINUTES, rebuild.configured),
 }
 
 
@@ -234,7 +236,16 @@ class Worker:
         outcome = self.run_task(task)
         if outcome != "interrupted" and task["kind"] != covers.NEW:
             self.new_covers(task["id"])
+        if outcome != "interrupted":
+            self.rebuild_records(task)
         return outcome
+
+    def rebuild_records(self, task: sqlite3.Row) -> None:
+        """What the library can be made again from follows it, too."""
+        try:
+            rebuild.queue_after(self.conn, self.settings, task["kind"], who=f"after:{task['id']}")
+        except Exception as e:  # noqa: BLE001
+            log.warning("task %d: rebuild-save not queued: %s", task["id"], type(e).__name__)
 
     def new_covers(self, task_id: int) -> None:
         """The Covers page follows the library: what the task changed is
