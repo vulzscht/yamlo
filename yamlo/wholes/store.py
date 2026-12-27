@@ -8,7 +8,9 @@ for a stretch of the disc.
 folder; "" for loose tracks), "cue", "source" (the path it was imported
 from), "hash" ([kind, hash] of its audio), "tracks": [{"n", "at" (its place
 on the medium, from 1), "title", "artist", "start" (cue frames), "seconds",
-"file" (its own, for a loose track), "recording", "track"}]}.
+"file" (its own, for a loose track), "recording", "track", "rg_track_gain",
+"rg_track_peak"}]}. The album's own levelling is in `info` (loud.py); an
+album without those keys was never measured.
 """
 
 import json
@@ -95,6 +97,13 @@ def save(conn, a: dict, who: str = "") -> int:
 
 def set_state(conn, album_id: int, state: str) -> None:
     conn.execute("UPDATE wholes SET state = ?, updated = ? WHERE id = ?", (state, db.now(), -int(album_id)))
+
+
+def save_levels(conn, a: dict) -> None:
+    """What `loud.level` put into the album, kept."""
+    conn.execute("UPDATE wholes SET info = ?, discs = ?, updated = ? WHERE id = ?",
+                 (json.dumps(a["info"], ensure_ascii=False), json.dumps(a["discs"], ensure_ascii=False), db.now(),
+                  a["id"]))  # fmt: skip
 
 
 def files(a: dict) -> list[str]:
