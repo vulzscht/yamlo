@@ -523,18 +523,34 @@ def _ymd(date) -> list[int | None]:
     return [ymd[0] or None, ymd[1] or None, ymd[2] or None]
 
 
+ORIGINAL = ("original_year", "original_month", "original_day")
+
+
+def original_ymd(info: dict, has: list[tuple]) -> tuple:
+    """The album's own date (its folder is named by the year), from a
+    release's details: the one they give, else the one every file has
+    already (`has`), else the release's."""
+    told = _ymd(info.get("original_date"))
+    if told[0]:
+        return tuple(told)
+    if len(set(has)) == 1 and has[0][0]:
+        return has[0]
+    return tuple(_ymd(info.get("date")))
+
+
 def asis_import(ctx: Ctx, pl: Place, folder: str, info: dict, picked: str, back=(),
                 sets: dict | None = None) -> tuple[str, int, str]:  # fmt: skip
     """The release's details written into the files, then the folder
-    imported as it is. info: artist, album, date, label, catno, country,
-    media, comment, tracks [{title, artist?, seconds?}] in file order."""
+    imported as it is. info: artist, album, date, original_date, label, catno,
+    country, media, comment, tracks [{title, artist?, seconds?}] in file order."""
     from mediafile import MediaFile
 
     tracks = info.get("tracks") or []
     files = audio_files(folder)
     if len(files) != len(tracks):
         return "not-taken", 0, f"the release lists {len(tracks)} tracks, the folder has {len(files)} audio files"
-    lengths = [MediaFile(f).length or 0 for f in files]
+    media = [MediaFile(f) for f in files]
+    lengths = [m.length or 0 for m in media]
     bad = [f"{n}: {os.path.basename(f)} is {got:.0f}s, {t.get('title')} {t['seconds']:.0f}s"
            for n, (f, got, t) in enumerate(zip(files, lengths, tracks, strict=True), 1)
            if t.get("seconds") is not None and abs(got - float(t["seconds"])) > TOLERANCE]  # fmt: skip
@@ -543,11 +559,13 @@ def asis_import(ctx: Ctx, pl: Place, folder: str, info: dict, picked: str, back=
     artists = {t.get("artist") or info.get("artist") or "" for t in tracks}
     albumartist = info.get("artist") or (artists.pop() if len(artists) == 1 else "Various Artists")
     year, month, day = _ymd(info.get("date"))
+    original = original_ymd(info, [tuple(getattr(m, k) for k in ORIGINAL) for m in media])
     plan = []
     for n, (f, t) in enumerate(zip(files, tracks, strict=True), 1):
         fields = {"title": t.get("title"), "artist": t.get("artist") or info.get("artist") or albumartist,
                   "albumartist": albumartist, "album": info.get("album"), "track": n, "tracktotal": len(tracks),
                   "disc": 1, "disctotal": 1, "year": year, "month": month, "day": day,
+                  **(dict(zip(ORIGINAL, original, strict=True)) if original[0] else {}),
                   "comp": albumartist == "Various Artists"}  # fmt: skip
         for field, key in (("label", "label"), ("catalognum", "catno"), ("country", "country"),
                            ("media", "media"), ("comments", "comment")):  # fmt: skip
@@ -739,6 +757,8 @@ def discogs_info(d: dict, rid: str) -> dict:
     return {
         "artist": discogs_names(d.get("artists")), "album": d.get("title"),
         "date": str(d.get("released") or d.get("year") or ""),
+        # the album's own year; a release with no master is the only one
+        "original_date": str(d.get("master_year") or d.get("released") or d.get("year") or ""),
         "label": labels[0].get("name"), "catno": labels[0].get("catno"),
         "country": COUNTRIES.get(d.get("country", ""), d.get("country", "")),
         "media": DISCOGS_MEDIA.get(fmt, fmt),

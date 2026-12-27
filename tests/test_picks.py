@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from test_beets import OFFLINE
 from test_pipeline import needs_tools, settings_for
 
-from yamlo import fixtures, picks, review
+from yamlo import fixtures, net, picks, review
 from yamlo import library_files as lf
 from yamlo.pipeline import lock_holder
 from yamlo.worker import Worker
@@ -116,6 +116,37 @@ def test_discogs_release_to_details():
     assert info["artist"] == "Band & O." and info["country"] == "GB" and info["catno"] == "L-1"
     assert info["tracks"] == [{"title": "One", "artist": None, "seconds": 245}]
     assert info["comment"].endswith("/release/77")
+    # the album's own year: its master release's, else the only release's
+    assert info["original_date"] == "1999-04-00"
+    assert picks.discogs_info({**d, "master_year": 1971}, "77")["original_date"] == "1971"
+    assert picks.discogs_info({**d, "master_year": 0}, "77")["original_date"] == "1999-04-00"
+
+
+def test_a_discogs_release_comes_with_the_year_of_its_master():
+    asked = []
+
+    class Net:
+        def get_json(self, url, headers=None):
+            asked.append(url.split(".com/")[1])
+            assert headers == {"Authorization": "Discogs token=t"}
+            return {"releases/7": {"id": 7, "master_id": 3}, "masters/3": {"id": 3, "year": 1971},
+                    "releases/8": {"id": 8}, "releases/9": {"id": 9, "master_id": 4}}.get(asked[-1], {})  # fmt: skip
+
+    assert net.discogs_release(Net(), "7", "t")["master_year"] == 1971
+    assert net.discogs_release(Net(), "8", "t") == {"id": 8}
+    assert net.discogs_release(Net(), "9", "t")["master_year"] is None  # a master that is gone
+    assert net.discogs_release(Net(), "10", "t") == {}
+    assert asked == ["releases/7", "masters/3", "releases/8", "releases/9", "masters/4", "releases/10"]
+
+
+def test_the_albums_own_date_from_the_details_the_files_or_the_release():
+    old, none = (1973, 7, None), (None, None, None)
+    both = {"original_date": "1971", "date": "2011-03-14"}
+    assert picks.original_ymd(both, [old, old]) == (1971, None, None)
+    assert picks.original_ymd({"date": "2011-03-14"}, [old, old]) == old
+    assert picks.original_ymd({"date": "2011-03-14"}, [old, none]) == (2011, 3, 14)  # not on every file
+    assert picks.original_ymd({"date": "2011-03-14"}, [none, none]) == (2011, 3, 14)
+    assert picks.original_ymd({}, [none]) == none
 
 
 def test_a_file_is_traced_back_through_gathers_and_parking():
@@ -160,6 +191,7 @@ def test_a_manual_pick_imported_undone_and_imported_again(tmp_path):
     lib = tmp_path / "library" / "Tone Maker"
     assert len(audio_under(lib)) == 3
     album = os.path.dirname(os.path.join(lib, audio_under(lib)[0]))
+    assert os.path.basename(album) == "2001 - Sines"
     assert os.path.exists(os.path.join(album, "rip", "rip.log"))
     assert os.path.exists(os.path.join(album, "artwork", "Scans", "back.jpg"))
     # take it back: tracks and extras into the inbox folder, nothing left behind

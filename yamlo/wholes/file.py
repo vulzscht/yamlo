@@ -63,7 +63,7 @@ def album_of(rel: dict) -> dict:
     """What the album is called, from a release in MusicBrainz' shape."""
     li, rg = (rel.get("label-info") or [{}])[0], rel.get("release-group") or {}
     more = rel.get("info") or {}  # a Discogs release, or a person's details
-    first = _year(rg.get("first-release-date")) or _year(rel.get("date"))
+    first = _year(rg.get("first-release-date")) or _year(more.get("original_date")) or _year(rel.get("date"))
     return {"albumartist": credit(rel.get("artist-credit")) or "Unknown Artist", "album": rel.get("title") or "",
             "year": first, "release_id": rel.get("id") or "",
             "info": {"date": rel.get("date") or "", "country": rel.get("country") or "",

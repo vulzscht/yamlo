@@ -225,6 +225,12 @@ def musicbrainz(client: Client, path: str, **params) -> dict:
 
 
 def discogs_release(client: Client, release_id: str, token: str | None) -> dict:
-    """A Discogs release. Discogs refuses requests without a token (401)."""
+    """A Discogs release, and as `master_year` the year of the album it is a
+    pressing of (its master release), when it has one. Discogs refuses
+    requests without a token (401)."""
     headers = {"Authorization": f"Discogs token={token}"} if token else None
-    return client.get_json(f"{DISCOGS}/releases/{release_id}", headers=headers)
+    d = client.get_json(f"{DISCOGS}/releases/{release_id}", headers=headers)
+    if d and d.get("master_id"):
+        master = client.get_json(f"{DISCOGS}/masters/{d['master_id']}", headers=headers) or {}
+        d = {**d, "master_year": master.get("year")}
+    return d

@@ -519,3 +519,11 @@ def test_the_delete_leaves_the_download(s, filed):
     filing.after_remove(c, s, None, plan, filing.run_remove(c, s, None, plan))
     assert not os.path.exists(os.path.dirname(a["folder"])) and store.get(c, aid) is None
     assert [audio_hash(str(s.downloads_dir / "Rip" / f"CD{n}" / "disc.wav")) for n in (1, 2)] == want
+
+
+def test_a_whole_disc_from_discogs_is_named_by_the_albums_own_year():
+    from yamlo.wholes import file as filing
+
+    rel = {"id": "discogs:7", "title": "T", "date": "2011", "media": [], "info": {"original_date": "1971"}}
+    assert filing.album_of(rel)["year"] == 1971
+    assert filing.album_of({**rel, "info": {}})["year"] == 2011

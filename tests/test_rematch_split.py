@@ -455,7 +455,16 @@ def test_a_rematch_onto_a_discogs_release_retags_in_place_with_the_audio_unchang
     assert (a["album"], a["albumartist"], a["mb_albumid"], a["attributes"]["discogs_release"]) == (
         "Album (Bootleg)", "Tone Maker", "", "42")  # fmt: skip
     assert [i["title"] for i in a["items"]] == ["One", "Two (Live)", "Three"]
-    assert a["year"] == 2002 and a["label"] == "Label" and a["catalognum"] == "LBL 001"
+    assert (a["year"], a["original_year"], os.path.basename(new)) == (2002, 2002, "2002 - Album (Bootleg)")
+    assert a["label"] == "Label" and a["catalognum"] == "LBL 001"
+    # a pressing of an older album: the folder has the album's own year
+    monkeypatch.setattr(net, "discogs_release", lambda client, rid, token: {**DISCOGS, "master_year": 1987})
+    tid = rematch.queue(w.conn, res["album_after"], "discogs:42", who="alice", plugins=OFFLINE)
+    assert w.run_once() == "done", tasks.get(w.conn, tid)["note"]
+    res = json.loads(w.conn.execute("SELECT result FROM task_steps WHERE task_id = ? AND step = 'back'",
+                                    (tid,)).fetchone()["result"])  # fmt: skip
+    new = res["folder_after"]
+    assert os.path.basename(new) == "1987 - Album (Bootleg)" and hashes(new) == before
     # a release with another track count: not taken, nothing written, the extras back
     monkeypatch.setattr(
         net, "discogs_release", lambda client, rid, token: {**DISCOGS, "tracklist": DISCOGS["tracklist"][:3]}
