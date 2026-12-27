@@ -193,7 +193,8 @@ def test_the_discs_go_in_as_the_links_they_were(s, tmp_path):
     assert {p: (p.stat().st_ino, p.read_bytes()) for p in before} == before
     text = (album / "CD2.cue").read_text()
     assert text.startswith(f'REM MUSICBRAINZ_ALBUMID "{ONE}"\n') and "ALBUMVERSION" not in text
-    assert 'REM DATE "1975"\nREM DISCNUMBER 2\nREM TOTALDISCS 2\nPERFORMER "The Band"\nTITLE "Real Title"\n' in text
+    names = "".join(x for x in text.splitlines(True) if "REPLAYGAIN" not in x)  # test_wholes_loud.py
+    assert 'REM DATE "1975"\nREM DISCNUMBER 2\nREM TOTALDISCS 2\nPERFORMER "The Band"\nTITLE "Real Title"\n' in names
     got = parse_cue_text(text)["files"][0]
     assert got["file"] == "CD2.wav"
     assert [(t["title"], t["performer"], t["idx"][1]) for t in got["tracks"]] == [

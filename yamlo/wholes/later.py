@@ -1,13 +1,14 @@
 """What can be done with a whole-disc album once it is in the library, from
 its page: another release (task kind `whole-rematch`), and back to the inbox
 (`whole-undo`). Its delete is `file.REMOVE`; a person runs it. And for all of
-them at once, `whole-cues`: cues of before they said their release."""
+them at once, `whole-cues`: cues of before they said their release, or their
+volume levelling."""
 
 import os
 
 from .. import tasks
 from . import file as filing
-from . import parts, review, store
+from . import loud, parts, review, store
 
 REMATCH, UNDO, CUES = "whole-rematch", "whole-undo", "whole-cues"
 
@@ -104,14 +105,27 @@ def step_undo(run: tasks.Run) -> dict:
 
 
 def step_cues(run: tasks.Run) -> dict:
-    """Every album's cues, with its release in them; loose tracks beside
-    them get the same. Again it does nothing."""
+    """Every album's cues, with its release and its levelling in them, measured
+    where it was not yet; loose tracks beside them get the same. Again it does
+    nothing; stopped, it goes on where it was."""
     from .. import navidrome, picks
 
-    out = {"albums": 0, "cues": 0, "problems": []}
+    out = {"albums": 0, "cues": 0, "measured": 0, "problems": []}
+    cut = False
     for a in store.all_there(run.conn):
-        if run.stopping():
+        if cut := run.stopping():
             break
+        if not loud.levelled(a):
+            files = [[os.path.join(a["folder"], n) for n in ([d["file"]] if d["image"] else
+                      [t["file"] for t in d["tracks"]])] for d in a["discs"]]  # fmt: skip
+            try:
+                if not loud.level(a, files, run.settings.workers, run.stopping):
+                    cut = True
+                    break
+                store.save_levels(run.conn, a)
+                out["measured"] += 1
+            except (loud.Unread, OSError) as e:
+                out["problems"].append(f"{a['folder']}: not levelled: {e}")
         if not filing.old_cues(a):
             continue
         count = len({d["disc"] for d in a["discs"]})
@@ -126,6 +140,8 @@ def step_cues(run: tasks.Run) -> dict:
         out["problems"] += [f"{a['folder']}: {p}" for p in filing.verify(a, audio=False)]
     if out["cues"]:
         navidrome.request_scan(run.conn, run.settings, who=run.task["who"])
+    if cut:
+        raise tasks.Interrupted
     return out
 
 

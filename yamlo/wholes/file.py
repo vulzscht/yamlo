@@ -34,7 +34,7 @@ from ..media import track_length
 from ..net import COVERARTARCHIVE
 from ..normalise.cue import parse_cue_text
 from ..text import safe_name
-from . import store
+from . import loud, store
 from .parts import FRAMES, Part, Release, lay, media_of
 
 log = logging.getLogger("yamlo.wholes")
@@ -168,23 +168,26 @@ def ids_text(a: dict) -> str:
     return "".join(f'REM {k} "{v}"\n' for k, v in said if v)
 
 
-def cue_text(a: dict, d: dict, discs: int, ids: bool = True) -> str:
+def cue_text(a: dict, d: dict, discs: int, ids: bool = True, levels: bool = True) -> str:
     """The disc's cue: the release's names over the starts the rip has.
-    ids=False: as yamlo wrote it before the cues said their release."""
+    ids=False, levels=False: as yamlo wrote it before the cues said their
+    release, and their levelling."""
     out = [f'REM DATE "{a["year"]}"'] if a["year"] else []
     if discs > 1:
         out += [f"REM DISCNUMBER {d['disc']}", f"REM TOTALDISCS {discs}"]
+    out += loud.rem(a["info"], "album") * levels
     out += [f'PERFORMER "{_line(a["albumartist"])}"', f'TITLE "{_line(a["album"])}"', f'FILE "{d["file"]}" WAVE']
     for n, t in enumerate(d["tracks"], 1):
         s = t["start"]
         out += [f"  TRACK {n:02d} AUDIO", f'    TITLE "{_line(t["title"])}"', f'    PERFORMER "{_line(t["artist"])}"',
+                *["    " + x for x in loud.rem(t, "track") * levels],
                 f"    INDEX 01 {s // (60 * FRAMES):02d}:{s // FRAMES % 60:02d}:{s % FRAMES:02d}"]  # fmt: skip
     return ids_text(a) * ids + "\n".join(out) + "\n"
 
 
 def old_cues(a: dict) -> dict[str, bytes]:
     """{cue: what it is to be}: the album's cues that are yamlo's own of
-    before `ids_text`. One that anything else changed is not among them."""
+    before `ids_text`, or of before the levelling was known. One that anything else changed is not among them."""
     out, count = {}, len({d["disc"] for d in a["discs"]})
     for d in a["discs"]:
         path = os.path.join(a["folder"], d["cue"])
@@ -193,13 +196,14 @@ def old_cues(a: dict) -> dict[str, bytes]:
         with open(path, "rb") as fh:
             have = fh.read()
         new = cue_text(a, d, count).encode()
-        if have != new and have == cue_text(a, d, count, ids=False).encode():
+        before = [cue_text(a, d, count, ids=i, levels=v).encode() for i in (True, False) for v in (True, False)]
+        if have != new and have in before:
             out[path] = new
     return out
 
 
 def renew_cues(a: dict) -> int:
-    """Those written again, with the release in them; how many."""
+    """Those written again, with the release and the levelling in them; how many."""
     old = old_cues(a)
     for path, text in old.items():
         _write(path, text)
@@ -217,7 +221,7 @@ def loose_tags(a: dict, d: dict, t: dict, discs: int) -> dict:
             "mb_albumid": release_uuid(a) or None, "albumdisambig": edition_of(a) or None,
             "mb_releasetrackid": None, "mb_trackid": None, "mb_releasegroupid": None, "mb_albumartistid": None,
             "albumtype": None, "albumtypes": None, "comp": None, "catalognum": None, "barcode": None,
-            "label": None, "country": None, "media": None, "albumstatus": None}  # fmt: skip
+            "label": None, "country": None, "media": None, "albumstatus": None, **loud.tags(a, t)}  # fmt: skip
 
 
 # --- into the library --------------------------------------------------------------------------------
@@ -272,6 +276,11 @@ def put(conn, settings, pl, rel: Release, places: list[tuple[int, int]], release
                 known[p] = man.get(original(ungather(p, chain), parked))
     for d in a["discs"]:
         d["hashes"] = [list(known.get(p) or audio_hash(p)) for p in d["from"]]
+    try:
+        loud.level(a, [d["from"] for d in a["discs"]], settings.workers)
+    except (loud.Unread, OSError) as e:  # the album is no worse without
+        log.warning("no levelling for a whole-disc album: %s", e)
+        tasks.event(conn, "whole disc: not levelled", who, None, album=a["folder"], why=str(e))
     name = "put-" + hashlib.sha1(rel.unit.encode("utf-8", "surrogateescape")).hexdigest()[:16]
     return _begin(conn, settings, pl, name, {"op": "put", "album": a, "who": who}, client)["id"]
 
@@ -652,6 +661,7 @@ def rematch(conn, settings, album_id: int, release: dict, who: str = "", task_id
                                 strict=True)}  # fmt: skip
     for d in new["discs"]:
         d["hashes"] = [old_hash[os.path.basename(p)] for p in d["from"]]
+    loud.carry(a, new, os.path.basename)
     name_files(new["discs"], new["album"])
     folder = album_folder(settings, new, a["folder"])
     count = len({d["disc"] for d in new["discs"]})
