@@ -50,8 +50,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from . import decode as dec
+from . import gains, links
 from . import library_files as lf
-from . import links
 from .media import Counts, count_check, scramble_check
 from .normalise import apply as norm_apply
 from .normalise.plan import plan as norm_plan
@@ -385,12 +385,18 @@ class Pipeline:
                 csv.writer(fh, delimiter="\t").writerows([u] for u in units)
             return
         log = os.path.join(self.bdir, f"import-{time.strftime('%Y%m%d-%H%M')}.log")
+        before = lf.read_moves(self.moves)
         for i in range(0, len(units), BATCH):
             r = self.beets.import_folders(units[i : i + BATCH], overlay="move", logs=self.logs(), sets=self.sets(),
                                           as_is=self.opts.as_is, log_file=log)  # fmt: skip
             self._out(r)
             if r.returncode != 0:
                 raise Stop(f"import: beet exited {r.returncode}")
+        if self.opts.as_is:
+            now = lf.read_moves(self.moves)
+            n, refused = gains.save(self.beets, [d for s, d in now.items() if before.get(s) != d])
+            self.say(f"levelling: written into {n} files" + (f", not into {len(refused)}: {refused[:3]}"
+                                                             if refused else ""))  # fmt: skip
 
     def _out(self, r) -> None:
         for line in (r.stdout + r.stderr).splitlines():

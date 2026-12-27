@@ -65,7 +65,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from . import db, links, navidrome, review, tasks
+from . import db, gains, links, navidrome, review, tasks
 from . import library_files as lf
 from .beets import PLUGINS
 from .media import DISC_MARK, Counts, Folder, count_check, disc_folders, map_discs, map_sequence, scramble_check
@@ -366,7 +366,8 @@ def run_import(ctx: Ctx, pl: Place, folder: str, picked: str, back=(), search_id
                missing=(), scramble: str | None = None, cover: bool = False) -> tuple[str, int, str]:  # fmt: skip
     """`beet import -q -I` of the folder with the picked overlay, then the
     check. cover: a cover is fetched when the import set none (before the
-    check, which so covers the files it is embedded into)."""
+    check, which so covers the files it is embedded into). as_is: the
+    levelling beets worked out goes into the files (gains.py)."""
     Sweep(ctx.conn, ctx.settings, pl.artist, folder, pl.out).alac(tree=True)
     before = {d: audio_count(d) for d in leaves(folder)}
     moves_before, doubles_before = len(read_tsv(pl.moves)), len(read_tsv(pl.doubles))
@@ -380,6 +381,10 @@ def run_import(ctx: Ctx, pl: Place, folder: str, picked: str, back=(), search_id
                                  decided=True, log_file=logfile)  # fmt: skip
     _say(pl, [f"[{now()}] import {folder} ({picked}){' as is' if as_is else ''}", *(r.stdout + r.stderr).splitlines()])
     note = fetch_cover(ctx, pl, folder, moves_before) if cover and r.returncode == 0 else ""
+    if as_is and r.returncode == 0:
+        moved = [x[3] for x in read_tsv(pl.moves)[moves_before:] if len(x) >= 4 and under(x[2], folder)]
+        n, refused = gains.save(ctx.beets, moved, _writer(pl, ctx.task_id))
+        _say(pl, [f"[{now()}] levelling: written into {n} of {len(moved)} files", *refused])
     status, n, detail = after_import(pl, folder, r.returncode, moves_before, doubles_before, before, back, logfile,
                                      expected, missing, scramble, ctx.beets)  # fmt: skip
     return status, n, f"{detail}; {note}" if note else detail
