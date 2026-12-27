@@ -101,7 +101,8 @@ is: a server that skips them shows two editions with one title as one album), an
 page shows such an album beside those of beets; it can be re-matched (the cue
 sheets are made anew, the discs are not written to), taken back to the inbox,
 or planned for a delete that leaves the downloads alone. What is not sure, or
-cannot play from one file (an MP3 image), waits in Review, where a person picks
+cannot play from one file (a TTA image; an MP3 one goes in like the others, so
+the server must read a cue beside an MP3 too), waits in Review, where a person picks
 the release or has the disc cut into tracks.
 
 The Skipped files page (`/skipped`) lists the spare copies: an ALAC, MP3 or

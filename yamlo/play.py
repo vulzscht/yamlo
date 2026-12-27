@@ -66,7 +66,7 @@ MARKER = ".justplay"
 SCHEDULE_MINUTES = 30
 MARKER_DEPTH = 5  # folders below the downloads folder a marker is looked for
 # the image formats a cue-reading Navidrome plays as tracks
-CUE_FORMATS = {"flac", "ape", "wv", "wav"}
+CUE_FORMATS = {"flac", "ape", "wv", "wav", "mp3"}
 FRAMES = 75  # of a cue sheet, per second
 
 DISC_TAIL = re.compile(

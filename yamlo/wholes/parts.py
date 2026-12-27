@@ -5,8 +5,8 @@ of one folder. A folder is a whole-disc release when it has an image at all,
 unless the image's tracks lie beside it already split: then those are the
 release, and the ordinary import takes them.
 
-`Part.why` says why a music server would not play the part from one file (an
-MP3 image, a WavPack inside a disc image, a cue that does not fit): such a
+`Part.why` says why a music server would not play the part from one file (a
+TTA image, a WavPack inside a disc image, a cue that does not fit): such a
 release waits for a person, and is never cut on its own.
 """
 
@@ -23,7 +23,7 @@ from ..normalise.plan import file_facts, find_images, run
 from ..text import AUDIO_EXTS, SKIP_DIRS, ext_of, junk_name, read_tags
 
 # the image formats a music server reading cue sheets plays as tracks
-PLAYS = {"flac", "ape", "wv", "wav"}
+PLAYS = {"flac", "ape", "wv", "wav", "mp3"}
 FRAMES = 75  # of a cue sheet, per second
 TOLERANCE = 5.0  # seconds, or 1 % of the track (media.disc_fits)
 NOT_AUDIO = "[data track]"

@@ -211,7 +211,7 @@ def test_fixture_artist_end_to_end(tmp_path):
     assert not (out / "normalise" / "originals" / "Fixture Artist" / "2001 - Image Album").exists()
     held = {os.path.basename(u): h["kind"] for u, h in read_held(str(out / "beets" / "held.tsv")).items()}
     assert held == {"2001 - Image Album": "no-match", "2002 - WavPack Image": "no-match",
-                    "2003 - MP3 Image": "cannot-play", "2007 - Placeholder Cue": "no-match"}  # fmt: skip
+                    "2003 - MP3 Image": "no-match", "2007 - Placeholder Cue": "no-match"}  # fmt: skip
     assert (tmp_path / "inbox" / "Fixture Artist" / "2001 - Image Album" / "image.flac").exists()
     # every moved file checked clean, and as many out as in
     checked = rows(out / "beets" / "check.tsv")[1:]

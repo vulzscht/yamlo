@@ -375,21 +375,42 @@ def test_details_by_hand_and_a_wrong_track_count(s):
 
 
 @needs_tools
-def test_a_disc_that_cannot_play_is_cut_only_when_asked(s):
+def test_a_disc_in_one_mp3_goes_in_uncut(s):
     c, aid, folder = waiting(s)
     os.unlink(folder / "disc.wav")
     import subprocess
 
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(s.downloads_dir / "Rip" / "disc.wav"), "-b:a", "192k",
                     str(folder / "disc.mp3")], check=True)  # fmt: skip
+    want = (folder / "disc.mp3").read_bytes()
+    pick(c, aid, json.dumps({"artist": "Hand", "album": "Made", "tracks": [{"title": x} for x in "abc"]}), "manual")
+    do(s, c, picks.queue(c, [aid], plugins=OFFLINE))
+    r = c.execute("SELECT status, detail FROM results").fetchone()
+    assert r["status"] == "imported", r["detail"]
+    a = store.all_there(c)[0]
+    d = a["discs"][0]
+    assert d["file"].endswith(".mp3") and len(d["tracks"]) == 3
+    assert open(os.path.join(a["folder"], d["file"]), "rb").read() == want
+    assert f'FILE "{d["file"]}" WAVE' in open(os.path.join(a["folder"], d["cue"]), encoding="utf-8").read()
+    assert all(t["rg_track_gain"] is not None for t in d["tracks"])
+
+
+@needs_tools
+def test_a_disc_that_cannot_play_is_cut_only_when_asked(s):
+    c, aid, folder = waiting(s)
+    os.unlink(folder / "disc.wav")
+    import subprocess
+
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(s.downloads_dir / "Rip" / "disc.wav"),
+                    str(folder / "disc.tta")], check=True)  # fmt: skip
     pick(c, aid, ONE)
     do(s, c, picks.queue(c, [aid], plugins=OFFLINE))
     r = c.execute("SELECT status, detail FROM results").fetchone()
     assert r["status"] == "not-taken" and "Cut it into tracks" in r["detail"]
-    assert (folder / "disc.mp3").exists()
+    assert (folder / "disc.tta").exists()
     state, note = do(s, c, whole_review.queue_cut(c, aid, "me"))
     assert state == "done", note
-    assert len([n for n in os.listdir(folder) if n.endswith(".mp3")]) == 3 and not (folder / "disc.mp3").exists()
+    assert len([n for n in os.listdir(folder) if n.endswith(".flac")]) == 3 and not (folder / "disc.tta").exists()
     assert "discs" not in json.loads(c.execute("SELECT facts FROM albums").fetchone()["facts"])
     # their hashes are known under the folder the card came from
     man = [r[0] for r in rows(s.work_dir / "Band" / "beets" / "manifest.tsv")[1:]]
