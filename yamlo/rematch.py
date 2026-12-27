@@ -38,9 +38,9 @@ logs). Steps, each committed before the next:
 A Discogs release (a link, "discogs:<id>" or "[r<id>]"; beets here has no
 Discogs source) takes the import step another way, as a Discogs pick on
 /review does: the release's details written into the album's files through
-the guarded write (titles, artist, album, date, label, catalogue number,
-country, one disc; the MusicBrainz ids cleared), refused unless the release
-lists as many tracks as the album has, each within the tolerance of its
+the guarded write (titles, artist, album, date, the album's own year, label,
+catalogue number, country, one disc; the MusicBrainz ids cleared), refused
+unless the release lists as many tracks as the album has, each within the tolerance of its
 length; then `beet update -a -m` reads the tags and moves the files to the
 path they give, and the album gets `discogs_release`. The same checks follow.
 What Discogs only spells otherwise stays as it is: the album artist and a
@@ -401,7 +401,7 @@ def discogs_tags(run: tasks.Run, before: dict) -> str:
     from mediafile import MediaFile
 
     from .net import NetError
-    from .picks import _ymd, append_tsv
+    from .picks import ORIGINAL, _ymd, append_tsv, original_ymd
     from .write import WriteRefused, guarded
 
     try:
@@ -411,7 +411,8 @@ def discogs_tags(run: tasks.Run, before: dict) -> str:
     tracks, paths = info["tracks"], [i["path"] for i in before["items"]]
     if len(tracks) != len(paths):
         return f"not-taken: the release lists {len(tracks)} tracks, the album has {len(paths)}"
-    lengths = [MediaFile(p).length or 0 for p in paths]
+    media = [MediaFile(p) for p in paths]
+    lengths = [m.length or 0 for m in media]
     bad = [f"{n}: {os.path.basename(p)} is {got:.0f}s, {t.get('title')} {t['seconds']:.0f}s"
            for n, (p, got, t) in enumerate(zip(paths, lengths, tracks, strict=True), 1)
            if t.get("seconds") is not None and abs(got - float(t["seconds"])) > TOLERANCE]  # fmt: skip
@@ -428,6 +429,8 @@ def discogs_tags(run: tasks.Run, before: dict) -> str:
     year, month, day = _ymd(info.get("date"))
     if not year and str(before.get("year") or "").isdigit() and int(before["year"]):
         year, month, day = int(before["year"]), None, None
+    original = original_ymd({"date": year, **{k: v for k, v in info.items() if v}},
+                            [tuple(getattr(m, k) for k in ORIGINAL) for m in media])  # fmt: skip
     keep = bool(run.args.get("keep_titles"))
     log = os.path.join(state_dir(run), "tag-writes.tsv")
     for n, (p, t, item) in enumerate(zip(paths, tracks, before["items"], strict=True), 1):
@@ -435,6 +438,7 @@ def discogs_tags(run: tasks.Run, before: dict) -> str:
         fields = {"title": title, "artist": spelled(t.get("artist") or info.get("artist") or albumartist, here),
                   "albumartist": albumartist, "album": info.get("album"), "track": n, "tracktotal": len(tracks),
                   "disc": 1, "disctotal": 1, "year": year, "month": month, "day": day,
+                  **(dict(zip(ORIGINAL, original, strict=True)) if original[0] else {}),
                   "comp": albumartist == "Various Artists", "label": info.get("label") or None,
                   "catalognum": info.get("catno") or None, "country": info.get("country") or None,
                   "media": info.get("media") or None, "comments": info.get("comment") or None}  # fmt: skip
