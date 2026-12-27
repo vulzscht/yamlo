@@ -377,16 +377,14 @@ def test_more_releases_than_are_looked_at_is_not_sure(tmp_path):
 def test_a_disc_still_seeded_can_be_cut(s):
     c, aid, folder = waiting(s)
     d = s.downloads_dir / "Rip"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(d / "disc.wav"), "-b:a", "192k", str(d / "disc.mp3")], check=True
-    )
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(d / "disc.wav"), str(d / "disc.tta")], check=True)
     os.unlink(d / "disc.wav")
     os.unlink(folder / "disc.wav")
-    os.link(d / "disc.mp3", folder / "disc.mp3")
-    want = (d / "disc.mp3").read_bytes()
+    os.link(d / "disc.tta", folder / "disc.tta")
+    want = (d / "disc.tta").read_bytes()
     out = do(s, c, whole_review.queue_cut(c, aid, "me"))
     assert "done" in json.dumps(out, default=str), out
-    assert (d / "disc.mp3").read_bytes() == want
+    assert (d / "disc.tta").read_bytes() == want
 
 
 # --- spare copies ------------------------------------------------------------------------------------
