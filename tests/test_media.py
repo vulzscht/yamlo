@@ -60,6 +60,12 @@ def test_missing_lengths_are_neutral():
     assert disc_fits([1.0, 2.0], medium(1, [None, None])) == 10.0**6
 
 
+def test_the_last_track_may_carry_the_discs_closing_silence():
+    assert disc_fits([100.0, 106.4], medium(1, [100.0, 100.0])) is not None
+    assert disc_fits([100.0, 111.0], medium(1, [100.0, 100.0])) is None
+    assert disc_fits([106.4, 100.0], medium(1, [100.0, 100.0])) is None
+
+
 def test_disc_number():
     assert disc_number("CD 2") == 2
     assert disc_number("Disc 3 of 5") == 3

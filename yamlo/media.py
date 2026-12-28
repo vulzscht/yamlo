@@ -65,18 +65,21 @@ def disc_fits(lengths: list[float], medium: dict, tol: float = TOLERANCE_SECONDS
     """Seconds off in all when `lengths` is this medium, else None.
 
     Every track must be within `tol` seconds or 1 % of its length, whichever
-    is larger: a remaster's 50-minute pieces differ by 5-20 s. A length the
+    is larger: a remaster's 50-minute pieces differ by 5-20 s. The last of
+    several tracks gets twice `tol`: a disc's closing silence is counted in
+    one rip or listing and not in another. A length the
     release lacks counts neither for nor against; a medium with no lengths at
     all fits on the count alone, behind any medium whose lengths agree."""
     tracks = medium.get("tracks") or []
     if len(tracks) != len(lengths):
         return None
     off, known = 0.0, 0
-    for got, t in zip(lengths, tracks, strict=True):
+    for n, (got, t) in enumerate(zip(lengths, tracks, strict=True), 1):
         want = track_length(t)
         if not want:
             continue
-        if abs(got - want) > max(tol, want / 100):
+        allowed = 2 * tol if n == len(tracks) > 1 else tol
+        if abs(got - want) > max(allowed, want / 100):
             return None
         off, known = off + abs(got - want), known + 1
     return off if known else 10.0**6
