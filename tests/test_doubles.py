@@ -54,14 +54,14 @@ def dummies(folder, n=2, ext="flac"):
     return out
 
 
-def add(lib, paths, mbid, fmt="FLAC", bitrate=900000, intake=False, album="Record"):
+def add(lib, paths, mbid, fmt="FLAC", bitrate=900000, intake=False, album="Record", disc=1):
     from beets.library import Item
 
     items = []
     for n, p in enumerate(paths, 1):
         it = Item(path=os.fsencode(str(p)), format=fmt, bitdepth=16 if fmt != "MP3" else 0, samplerate=44100,
                   bitrate=bitrate, mb_albumid=mbid, albumartist="Band", album=album, title=f"T{n}",
-                  track=n)  # fmt: skip
+                  track=n, disc=disc)  # fmt: skip
         if intake:
             it["intake"] = "lidarr"
         items.append(it)
@@ -405,3 +405,20 @@ def test_a_better_copy_on_a_card_is_told_from_an_equal_one(tmp_path):
     assert (b["id"], b["upgrade"]) == (flac.id, False)
     assert picks.in_library(beets, M[1], mine[:1])[0]["upgrade"] is False  # fewer tracks: not an upgrade
     assert picks.in_library(beets, M[3], mine) == []
+
+
+def test_a_disc_that_came_in_later_is_no_copy(tmp_path):
+    """An MP3 disc 2 beside a FLAC disc 1 of the same release: the FLAC is
+    better and has as many tracks, yet nothing of disc 2."""
+    s = make_settings(tmp_path)
+    conn, lib, L = db.open_db(s.app_db), lib_of(s), s.library_dir
+    add(lib, dummies(L / "One"), M[1], disc=1)
+    add(lib, dummies(L / "One [2]", ext="mp3"), M[1], fmt="MP3", bitrate=320000, disc=2)
+    assert doubles.plan(conn, s).get("releases", 0) == 0 and rows_by_mbid(conn) == {}
+    # disc 1 as MP3 too: a double, and that one may go; the lone disc 2 may not
+    add(lib, dummies(L / "One [3]", ext="mp3"), M[1], fmt="MP3", bitrate=320000, disc=1)
+    assert doubles.plan(conn, s)["releases"] == 1
+    row = rows_by_mbid(conn)[M[1]]
+    got = {os.path.basename(c["dir"]): (c["verdict"], c["note"]) for c in extra(row)}
+    assert got["One [2]"] == ("different", "disc 2 is not in the kept copy")
+    assert got["One [3]"][0] == "upgrade" and row["state"] == "open"
