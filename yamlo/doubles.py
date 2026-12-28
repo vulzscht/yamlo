@@ -45,11 +45,14 @@ the oldest album. Each other copy:
               audio: FLAC beside its ALAC conversion): it can go
   upgrade     the kept copy is clearly better (`pressings.better`) and has
               every track: the worse one can go too
-  different   another rip or pressing of the same quality, a wrong match:
-              a person decides
+  different   another rip or pressing of the same quality, a wrong match, or
+              a copy with a disc the kept one lacks: a person decides
   hold        a file is missing; an intake copy (never moved); tracks with
               Navidrome annotations (stars, plays, ratings) still to carry
               over; both albums in one folder
+
+Albums of one release with no disc in common are its parts (a disc that came
+in later, on its own), not copies: they get no row.
 
 A row's state: open (a person decides: a `different` copy, a refused pick),
 ready (an `identical` or `upgrade` copy can go without a decision), hold,
@@ -154,6 +157,7 @@ def describe(a) -> dict:
     return {
         "id": f"album:{a.id}", "album_id": a.id, "mbid": a.mb_albumid, "albumartist": a.albumartist,
         "album": a.album, "dir": os.fsdecode(a.item_dir()) if items else "", "tracks": len(items),
+        "discs": sorted({i.disc or 1 for i in items}),
         "formats": ",".join(sorted({i.format for i in items})), "wave": wave,
         "wave_folder": str(a.get("wave_folder", "") or ""), "intake": intake,
         "source": "intake" if intake else (f"wave {wave}" if wave else "library"),
@@ -249,6 +253,19 @@ def same_audio(d: dict, keep: dict) -> str:
     return ""
 
 
+def apart(ds: list[dict]) -> bool:
+    """No disc is in two of them: the parts of one album (a disc that came
+    in later, on its own), not copies of it. False when one's discs are not
+    known."""
+    discs = [n for d in ds for n in d.get("discs") or []]
+    return all(d.get("discs") for d in ds) and len(discs) == len(set(discs))
+
+
+def lacks(keep: dict, d: dict) -> list[int]:
+    """The discs of `d` the kept copy has not; [] when either's are not known."""
+    return sorted(set(d.get("discs") or []) - set(keep["discs"])) if keep.get("discs") else []
+
+
 def load_annotations(path: str | None, library_dir: str) -> dict[str, str]:
     """Navidrome annotations: a TSV of path (under the library), starred,
     play_count, rating, exported from Navidrome's database. {abs path: note}."""
@@ -297,6 +314,9 @@ def judge(ds: list[dict], annotations: dict[str, str]) -> dict:
             verdict = "identical"
             if same == "pcm":
                 notes.append(f"same decoded audio, {d['formats']} vs kept {keep['formats']}")
+        elif gone := lacks(keep, d):
+            verdict = "different"
+            notes.append(f"disc {', '.join(map(str, gone))} is not in the kept copy")
         elif better(keep["q"], d["q"]) and keep["tracks"] >= d["tracks"]:
             # the kept copy is clearly better and has every track: this one goes
             verdict = "upgrade"
@@ -446,7 +466,7 @@ def plan(conn, settings, artist: str | None = None, annotations: str | None = No
         if i and stopping():
             raise tasks.Interrupted()
         ds = copies_of(conn, lib, mbid)
-        if not touches(ds, artist, library_dir):
+        if apart(ds) or not touches(ds, artist, library_dir):
             continue
         seen.add(mbid)
         for d in ds:
