@@ -64,8 +64,9 @@ import shlex
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
-from . import db, gains, links, navidrome, review, tasks
+from . import db, gains, library, links, navidrome, review, tasks
 from . import library_files as lf
 from .beets import PLUGINS
 from .media import DISC_MARK, Counts, Folder, count_check, disc_folders, map_discs, map_sequence, scramble_check
@@ -684,27 +685,30 @@ def _quality_of(files: list[str]):
     return quality(items) if items else None
 
 
-class _Row:
-    def __init__(self, fmt, bitdepth, samplerate, bitrate):
-        self.format, self.bitdepth, self.samplerate, self.bitrate = fmt, bitdepth, samplerate, bitrate
-
-
 def in_library(beets, mbid: str, files: list[str]) -> list[dict]:
     """The albums beets has as this release: {id, dir, there, upgrade}. An
-    upgrade: this folder is clearly better and has as many tracks."""
+    upgrade: this folder is clearly better and has as many tracks. Read from
+    beets' database: `beet ls` prints a rate as "44kHz", which is neither a
+    number nor the whole rate."""
     from .beetsplug.pressings import better, quality
 
-    r = beets.run(["ls", "-f", "$album_id\t$format\t$bitdepth\t$samplerate\t$bitrate\t$path", f"mb_albumid:{mbid}"])
-    albums: dict[str, list] = {}
-    for line in r.stdout.splitlines():
-        parts = line.split("\t", 5)
-        if len(parts) == 6:
-            albums.setdefault(parts[0], []).append(parts)
+    if not os.path.isfile(beets.library_db):
+        return []
+    albums: dict[int, list] = {}
+    conn = library.connect_ro(beets.library_db)
+    try:
+        for r in conn.execute("SELECT a.id, i.format, i.bitdepth, i.samplerate, i.bitrate, i.path FROM albums a"
+                              " JOIN items i ON i.album_id = a.id WHERE a.mb_albumid = ? ORDER BY a.id, i.path",
+                              (mbid,)):  # fmt: skip
+            albums.setdefault(r["id"], []).append(r)
+    finally:
+        conn.close()
     mine = _quality_of(files)
     out = []
-    for aid, rows in sorted(albums.items()):
-        theirs = quality([_Row(p[1], int(p[2] or 0), int(p[3] or 0), int(p[4] or 0)) for p in rows])
-        paths = [p[5] for p in rows]
+    for aid, rows in albums.items():
+        theirs = quality([SimpleNamespace(**{k: r[k] for k in ("format", "bitdepth", "samplerate", "bitrate")})
+                          for r in rows])  # fmt: skip
+        paths = [library.path_of(r["path"], beets.library_dir) for r in rows]
         out.append({"id": aid, "dir": os.path.dirname(paths[0]), "there": any(os.path.exists(p) for p in paths),
                     "upgrade": bool(mine) and better(mine, theirs) and len(files) >= len(rows)})  # fmt: skip
     return out

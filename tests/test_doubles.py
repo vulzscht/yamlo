@@ -386,3 +386,22 @@ def test_import_doubles_takes_quarantined_and_resolve(tmp_path):
     assert again["doubles-free planned already"] == 1 and again["decisions there already"] == 1
     assert again["rows appended to this app's quarantined.tsv"] == 0
     assert conn.execute("SELECT COUNT(*) FROM doubles").fetchone()[0] == 1
+
+
+@needs_tools
+def test_a_better_copy_on_a_card_is_told_from_an_equal_one(tmp_path):
+    """The library's rates are whole numbers here, not `beet ls`'s "44kHz"
+    and "320kbps": a FLAC copy of an MP3 album goes in, an equal one is a
+    double."""
+    s = make_settings(tmp_path)
+    lib = lib_of(s)
+    mp3 = add(lib, dummies(s.library_dir / "Lossy", ext="mp3"), M[1], fmt="MP3", bitrate=320000)
+    flac = add(lib, dummies(s.library_dir / "Lossless"), M[2])
+    beets = picks.make_beets(s, "")
+    mine = [str(p) for p in tones(tmp_path / "card", "flac", fixtures.FLAC)]
+    (a,) = picks.in_library(beets, M[1], mine)
+    assert (a["id"], a["upgrade"], a["there"], a["dir"]) == (mp3.id, True, True, str(s.library_dir / "Lossy"))
+    (b,) = picks.in_library(beets, M[2], mine)
+    assert (b["id"], b["upgrade"]) == (flac.id, False)
+    assert picks.in_library(beets, M[1], mine[:1])[0]["upgrade"] is False  # fewer tracks: not an upgrade
+    assert picks.in_library(beets, M[3], mine) == []
