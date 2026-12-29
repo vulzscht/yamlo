@@ -4,6 +4,8 @@ settings, and a runner for `beet import`.
 The base configuration:
 - One path format for everything:
   `$albumartist/$original_year - $album%aunique{}/[$disc-]$track $title`.
+- An album filed as whole discs is not in beets' database: tracks of the
+  same title get a folder of their own beside it (apart).
 - Imports copy by default; the overlays say otherwise.
 - `import -q` takes strong matches only and leaves the rest where it is.
 - The same album title is not a duplicate: only the same MusicBrainz
@@ -39,7 +41,7 @@ import yaml
 PLUGIN_DIR = str(Path(__file__).resolve().parent.parent / "beetsplug")
 
 PLUGINS = ["musicbrainz", "chroma", "fetchart", "coverretry", "embedart", "replaygain", "inline", "pressings",
-           "movelog", "filetote", "ownextras", "keepextras", "sides"]  # fmt: skip
+           "movelog", "filetote", "ownextras", "keepextras", "sides", "apart"]  # fmt: skip
 
 EXTRAS = (".jpg .jpeg .png .gif .bmp .tif .tiff .webp .pdf .log .cue .JPG .JPEG .PNG .GIF .BMP .TIF .TIFF "
           ".WEBP .PDF .LOG .CUE .Jpg .Log .Cue")  # fmt: skip
@@ -69,13 +71,15 @@ OVERLAYS = {
 
 
 def base_config(library_dir: str, library_db: str, music_root: str = "", torrents_dir: str = "",
-                plugins: list[str] | None = None) -> dict:  # fmt: skip
-    path = "$albumartist/%if{$original_year,$original_year - }$album%aunique{}/%if{$multidisc,$disc-}$track $title"
+                plugins: list[str] | None = None, app_db: str = "") -> dict:  # fmt: skip
+    plugins = plugins if plugins is not None else PLUGINS
+    folder = "$albumartist/%if{$original_year,$original_year - }$album%aunique{}"
+    path = f"{folder}{'$apart' if 'apart' in plugins else ''}/%if{{$multidisc,$disc-}}$track $title"
     rip = "$albumpath/rip/$subpath$old_filename"
     return {
         "directory": library_dir,
         "library": library_db,
-        "plugins": plugins if plugins is not None else PLUGINS,
+        "plugins": plugins,
         "pluginpath": [PLUGIN_DIR],
         "import": {
             "write": True,
@@ -111,6 +115,7 @@ def base_config(library_dir: str, library_db: str, music_root: str = "", torrent
                 "filetote:default": "$albumpath/artwork/$subpath$old_filename",
             },  # fmt: skip
         },
+        "apart": {"db": app_db, "folder": folder},
         "keepextras": {"store": torrents_dir, "root": music_root},
     }
 
@@ -131,11 +136,14 @@ class Beets:
     # config_dir/state.pickle. Another tool importing into the same library
     # shares it, or each would import the other's folders again
     statefile: str = ""
+    # yamlo's database, which lists the albums filed as whole discs
+    app_db: str = ""
 
     def __post_init__(self) -> None:
         os.makedirs(self.config_dir, exist_ok=True)
         self.library_db = self.library_db or os.path.join(self.config_dir, "library.db")
-        cfg = base_config(self.library_dir, self.library_db, self.music_root, self.torrents_dir, self.plugins)
+        cfg = base_config(self.library_dir, self.library_db, self.music_root, self.torrents_dir, self.plugins,
+                          self.app_db)  # fmt: skip
         if self.statefile:
             cfg["statefile"] = self.statefile
         self._write("config.yaml", cfg)
