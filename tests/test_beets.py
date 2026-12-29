@@ -5,17 +5,18 @@ import csv
 import hashlib
 import os
 import shutil
+import subprocess
 
 import pytest
 
-from yamlo import fixtures
+from yamlo import db, fixtures
 from yamlo import library_files as lf
 from yamlo.beets import OVERLAYS, Beets
 from yamlo.beetsplug import keepextras, pressings
 
 TOOLS = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "flac", "beet"))
 needs_tools = pytest.mark.skipif(not TOOLS, reason="needs ffmpeg, flac and beet (the image has them)")
-OFFLINE = ["inline", "pressings", "movelog", "filetote", "ownextras", "keepextras", "sides"]
+OFFLINE = ["inline", "pressings", "movelog", "filetote", "ownextras", "keepextras", "sides", "apart"]
 
 
 # --- the plugins' pure parts ---------------------------------------------------
@@ -139,6 +140,42 @@ def test_as_is_import_moves_logs_and_keeps_extras(setup):
     assert (tmp / "torrents" / f"{infohash}.torrent").exists()
     q = b.run(["ls", "-a", "-f", "$torrents $wave", "torrents::."])
     assert q.stdout.strip() == f"{infohash} test"
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    "state, there, folder",
+    [
+        ("there", ["2009 - Title_"], "2009 - Title_ [AB_1]"),
+        ("there", ["2009 - Title_", "2009 - Title_ [AB_1]"], "2009 - Title_ [AB_1] (2)"),
+        ("there", ["2009 - Another"], "2009 - Title_"),
+        ("undone", ["2009 - Title_"], "2009 - Title_"),
+    ],
+)
+def test_tracks_stay_out_of_a_whole_albums_folder(tmp_path, state, there, folder):
+    src = tmp_path / "in" / "tracks"
+    fixtures._tracks(src, "flac", fixtures.FLAC, fixtures.TRACKS, album="Title?")
+    for f in sorted(src.iterdir()):
+        subprocess.run(["metaflac", "--set-tag=ORIGINALDATE=2009", "--set-tag=ALBUMARTIST=Somebody",
+                        "--set-tag=CATALOGNUMBER=AB/1", str(f)], check=True)  # fmt: skip
+    app = tmp_path / "app.db"
+    conn = db.open_db(app)
+    whole = [str(tmp_path / "library" / "Somebody" / n) for n in there]
+    for w in whole:
+        os.makedirs(w)
+        with open(os.path.join(w, "cover.jpg"), "w") as fh:
+            fh.write("the whole album's")
+        conn.execute("INSERT INTO wholes (folder, state, added, updated) VALUES (?, ?, '', '')", (w, state))
+    conn.commit()
+    conn.close()
+    b = Beets(str(tmp_path / "beets"), str(tmp_path / "library"), plugins=OFFLINE, app_db=str(app))
+    r = b.import_folders([str(src)], overlay="move", as_is=True)
+    assert r.returncode == 0, r.stderr[-800:]
+    dirs = {os.path.dirname(p) for p in b.run(["ls", "-f", "$path"]).stdout.splitlines()}
+    assert [os.path.relpath(d, tmp_path / "library" / "Somebody") for d in dirs] == [folder]
+    # and it stays where it is when beets files it again
+    assert b.run(["move"]).returncode == 0
+    assert {os.path.dirname(p) for p in b.run(["ls", "-f", "$path"]).stdout.splitlines()} == dirs
 
 
 @needs_tools
