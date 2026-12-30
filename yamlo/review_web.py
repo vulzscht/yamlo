@@ -12,9 +12,11 @@ Conventions (as the rest of /api/v1):
   again returns the same task;
 - a refusal is JSON {"detail", "rule"}; the rule names what refused it.
 
-The page reads the same functions as the API. It lists the artist folders
-first; one artist's cards come a page at a time (a disc set counts once),
-so the page stays fast with thousands of cards.
+The page reads the same functions as the API. It lists the artists first,
+those with nothing left to do only when asked; one artist's cards come a
+page at a time (a disc set counts once), so the page stays fast with
+thousands of cards. An artist's later runs ("Name (2)") count as the artist:
+`artist=Name` takes the cards of every run, `artist=Name (2)` those of one.
 
 Scans: `/api/v1/albums/{id}/scans/{path}` serves an image file under that
 card's folder and nothing else: the real path must stay inside the folder's
@@ -23,6 +25,7 @@ real path (a symlink out is refused), and the extension must be an image's.
 
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -43,6 +46,7 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 PAGE = 20  # cards per page of one artist (a disc set counts once)
 SCANS_SHOWN = 24
+LATER_RUN = re.compile(r"(.+) \((\d+)\)", re.S)  # the folder of a later run (bring.folder_for)
 # the page's groups of statuses; `picked` is a person's pick, `auto` the
 # identification's
 GROUPS = {
@@ -72,7 +76,29 @@ def connect(path) -> object:
 # --- reading ---------------------------------------------------------------------------------------
 
 
-def where(status: str | None = None, group: str | None = None, artist: str | None = None, q: str | None = None,
+def artist_names(conn) -> dict[str, str]:
+    """The artist of each artist folder that has cards. "Name (2)" is a later
+    run of "Name" when yamlo knows an artist of that name; without one, the
+    number is the artist's own."""
+    folders = [r[0] for r in conn.execute("SELECT DISTINCT artist_folder FROM albums ORDER BY 1")]
+    known = {*folders, *(r[0] for r in conn.execute("SELECT name FROM artists"))}
+
+    def artist(name: str) -> str:
+        m = LATER_RUN.fullmatch(name)
+        return artist(m[1]) if m and int(m[2]) > 1 and m[1] in known else name
+
+    return {f: artist(f) for f in folders}
+
+
+def folders_of(conn, artist: str | None) -> list[str] | None:
+    """The artist folders an `artist` filter means: every run of the artist,
+    or the one run it names. None: no filter."""
+    if artist is None:
+        return None
+    return [f for f, a in artist_names(conn).items() if a == artist] or [artist]
+
+
+def where(status: str | None = None, group: str | None = None, folders: list[str] | None = None, q: str | None = None,
           kind: str | None = None) -> tuple[str, list]:  # fmt: skip
     """The WHERE clause of a card query (aliases a: albums, p: picks)."""
     w: list[str] = []
@@ -89,9 +115,9 @@ def where(status: str | None = None, group: str | None = None, artist: str | Non
         if group in ("picked", "auto"):
             w.append("COALESCE(p.auto, 0) = ?")
             p.append(1 if group == "auto" else 0)
-    if artist is not None:
-        w.append("a.artist_folder = ?")
-        p.append(artist)
+    if folders is not None:
+        w.append(f"a.artist_folder IN ({','.join('?' * len(folders))})")
+        p += folders
     if q and q.strip():
         w.append("instr(ci(a.artist_folder || ' ' || a.rel || ' ' || a.name || ' ' || a.folder), ?) > 0")
         p.append(q.strip().casefold())
@@ -311,24 +337,31 @@ def counts(conn, where_sql: str, params: list) -> dict:
 
 
 def artists(conn, group: str | None = None, kind: str | None = None, q: str | None = None) -> list[dict]:
-    """Artist folders with cards (those with a card in the filter), each
-    with its counts over all its cards."""
+    """Artists with cards (those with a card in the filter), each with its
+    folders and its counts over all its cards. `open`: the cards that still
+    need something, a choice or the import."""
+    names = artist_names(conn)
     w, p = where(group=group, q=q, kind=kind)
     keep = None
     if w:
-        keep = {r[0] for r in conn.execute(f"SELECT DISTINCT a.artist_folder{FROM}{w}", p)}
+        keep = {names[r[0]] for r in conn.execute(f"SELECT DISTINCT a.artist_folder{FROM}{w}", p)}
     by: dict[str, dict] = {}
     sql = f"SELECT a.artist_folder, a.status, COALESCE(p.auto, 0) AS auto, COUNT(*) AS n{FROM} GROUP BY 1, 2, 3"
     for r in conn.execute(sql):
-        name = r["artist_folder"]
+        name = names[r["artist_folder"]]
         if keep is not None and name not in keep:
             continue
-        a = by.setdefault(name, {"artist": name, "total": 0, "status": {}, **{g: 0 for g in GROUPS}})
+        a = by.setdefault(name, {"artist": name, "folders": [], "total": 0, "open": 0, "status": {},
+                                 **{g: 0 for g in GROUPS}})  # fmt: skip
+        if r["artist_folder"] not in a["folders"]:
+            a["folders"].append(r["artist_folder"])
         a["total"] += r["n"]
         a["status"][r["status"]] = a["status"].get(r["status"], 0) + r["n"]
         g = group_of(r["status"], r["auto"])
         if g in GROUPS:
             a[g] += r["n"]
+        if g != "done":
+            a["open"] += r["n"]
     return sorted(by.values(), key=lambda a: a["artist"].casefold())
 
 
@@ -349,8 +382,9 @@ def units(rows: list) -> list[list]:
 def page_of(conn, w: str, p: list, page: int) -> tuple[list[list[dict]], int]:
     """One page of cards for a filter, as units (a disc set is one unit),
     and the number of pages."""
-    rows = conn.execute(f"SELECT a.id, a.folder{FROM}{w} ORDER BY a.artist_folder, a.folder", p).fetchall()
-    us = units(rows)
+    names = artist_names(conn)
+    rows = conn.execute(f"SELECT a.id, a.folder, a.artist_folder{FROM}{w}", p).fetchall()
+    us = units(sorted(rows, key=lambda r: (names[r["artist_folder"]], r["artist_folder"], r["folder"])))
     pages = max(1, -(-len(us) // PAGE))
     page = min(max(page, 1), pages)
     mine = us[(page - 1) * PAGE : page * PAGE]
@@ -449,29 +483,37 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     @app.get("/review", response_class=HTMLResponse, include_in_schema=False)
     def review_page(request: Request, artist: str | None = None, group: str | None = None, kind: str | None = None,
-                    q: str | None = None, page: int = 1):  # fmt: skip
+                    q: str | None = None, page: int = 1, finished: bool = False):  # fmt: skip
         group = group if group in GROUPS else None
         kind = kind if kind in VERDICTS else None
         c = conn()
         try:
+            names = artist_names(c)
+            runs = defaultdict(list)
+            for f, a in names.items():
+                runs[a].append(f)
+            picked = Counter(names[r["artist_folder"]] for r in _picked(c, None))
             ctx = {"who": who(request), "s": status(), "artist": artist, "group": group, "kind": kind,
                    "q": q or "", "groups": list(GROUPS), "verdicts": VERDICTS,
-                   "totals": counts(c, *where())}  # fmt: skip
+                   "names": names, "runs": runs, "totals": counts(c, *where())}  # fmt: skip
             if artist is not None or (q and q.strip()):
-                w, p = where(group=group, artist=artist, q=q, kind=kind)
+                folders = folders_of(c, artist)
+                w, p = where(group=group, folders=folders, q=q, kind=kind)
                 ctx["units"], ctx["pages"] = page_of(c, w, p, page)
                 ctx["page"] = min(max(page, 1), ctx["pages"])
                 ctx["shown"] = counts(c, w, p)
                 if artist is not None:
-                    ctx["here"] = counts(c, *where(artist=artist))
+                    ctx["here"] = counts(c, *where(folders=folders))
                     ctx["imports"] = {artist: len(_picked(c, artist))}
                 else:  # a search: each artist it found, with all of that artist's picked cards
                     found = c.execute(f"SELECT DISTINCT a.artist_folder{FROM}{w}", p).fetchall()
-                    n = Counter(r["artist_folder"] for r in _picked(c, None))
-                    ctx["imports"] = {r[0]: n[r[0]] for r in found if r[0]}
+                    ctx["imports"] = {a: picked[a] for a in sorted({names[r[0]] for r in found}) if a}
             else:
-                ctx["artists"] = artists(c, group=group, kind=kind)
-                ctx["imports"] = Counter(r["artist_folder"] for r in _picked(c, None))
+                every = artists(c, group=group, kind=kind)
+                # a status asked for shows every artist that has it
+                left = [a for a in every if a["open"] or group]
+                ctx["artists"] = every if finished else left
+                ctx["over"], ctx["finished"], ctx["imports"] = len(every) - len(left), finished, picked
             return TEMPLATES.TemplateResponse(request, "review.html", ctx)
         finally:
             c.close()
@@ -483,13 +525,14 @@ def register(app: FastAPI, settings, status, who) -> None:
         """Cards, with counts by status for the same filter without the status."""
         c = conn()
         try:
-            w, p = where(status=status, group=group, artist=artist, q=q, kind=kind)
+            folders = folders_of(c, artist)
+            w, p = where(status=status, group=group, folders=folders, q=q, kind=kind)
             limit = min(max(limit, 1), 1000)
             rows = c.execute(f"{CARD_SQL}{w} ORDER BY a.artist_folder, a.folder LIMIT ? OFFSET ?",
                              (*p, limit, max(offset, 0)))  # fmt: skip
             total = c.execute(f"SELECT COUNT(*){FROM}{w}", p).fetchone()[0]
             return {"total": total, "limit": limit, "offset": max(offset, 0),
-                    "counts": counts(c, *where(artist=artist, q=q, kind=kind)),
+                    "counts": counts(c, *where(folders=folders, q=q, kind=kind)),
                     "albums": [summary(r) for r in rows]}  # fmt: skip
         finally:
             c.close()
@@ -529,8 +572,8 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     @app.get("/api/v1/review/artists")
     def api_review_artists(group: str | None = None, kind: str | None = None, q: str | None = None) -> list[dict]:
-        """Artist folders with cards, their counts by status and group (for
-        navigation); with a filter, only artists with a card in it."""
+        """Artists with cards, their folders (one per run) and their counts by
+        status and group; with a filter, only artists with a card in it."""
         c = conn()
         try:
             return artists(c, group=group, kind=kind, q=q)
@@ -543,10 +586,12 @@ def register(app: FastAPI, settings, status, who) -> None:
         c = conn()
         try:
             w, p = ["1 = 1"], []
-            for col, val in (("a.artist_folder", artist), ("p.kind", kind)):
-                if val is not None:
-                    w.append(f"{col} = ?")
-                    p.append(val)
+            if artist is not None:
+                p += folders_of(c, artist)
+                w.append(f"a.artist_folder IN ({','.join('?' * len(p))})")
+            if kind is not None:
+                w.append("p.kind = ?")
+                p.append(kind)
             if auto is not None:
                 w.append("p.auto = ?")
                 p.append(int(auto))
@@ -779,6 +824,7 @@ def register(app: FastAPI, settings, status, who) -> None:
 
 
 def _picked(conn, artist: str | None) -> list:
-    """The cards an import of every picked card takes (of one artist folder)."""
+    """The cards an import of every picked card takes (of one artist)."""
     cards, _ = picks.select(conn, None)
-    return [r for r in cards if artist is None or r["artist_folder"] == artist]
+    folders = folders_of(conn, artist)
+    return [r for r in cards if folders is None or r["artist_folder"] in folders]
