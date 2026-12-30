@@ -28,6 +28,7 @@
     .wrap { overflow-x: auto; }
     details pre { font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 320px; overflow: auto; }
     #msg { min-height: 1.5em; }
+    input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: middle; }
     a { color: inherit; }
   </style>
 </head>
@@ -36,17 +37,19 @@
 <main>
   <h1>Deletes</h1>
   <p class="muted"><a href="/">yamlo</a> · every deletion is planned first, with its exact list; a person reads it and runs it. A file that changed since the plan stops the run with nothing deleted. Agents can plan, never run.</p>
-  <div class="tools"><span id="msg" class="muted"></span></div>
+  <div class="tools">{% if pending|rejectattr("running")|list %}<label><input type="checkbox" id="all" autocomplete="off">tick all</label>
+    <button class="danger" id="ticked" disabled>delete the ticked (0)</button>{% endif %}<span id="msg" class="muted"></span></div>
   {{ how([
   "The other pages plan; each plan waits here with its exact list (files, GB).",
   "Read the list. <b>delete this list</b> (or <b>move these folders</b>, for a quarantine) runs it; <b>cancel the plan</b> drops it.",
+  "For many at once, tick the plans you have read, or <b>tick all</b>, then <b>delete the ticked</b>. You are asked once, with their names, count and size; they run one after another. If one of them can no longer run, none is started.",
   "A file that changed since the plan stops the run with nothing deleted: plan it again on its page.",
   "<b>Done and cancelled</b> keeps who ran each and when."]) }}
 
   <h2>Waiting for you ({{ pending|length }})</h2>
   {% for d in pending %}
     <div class="card{% if focus.delete == d.id %} focus{% endif %}" id="delete-{{ d.id }}">
-      <b>{{ d.label }}</b>
+      {% if d.running %}<b>{{ d.label }}</b>{% else %}<label><input type="checkbox" autocomplete="off" data-tick="{{ d.id }}" data-files="{{ d.files }}" data-bytes="{{ d.move_bytes if d.moves else d.bytes }}" data-moves="{{ d.moves }}"><b>{{ d.label }}</b></label>{% endif %}
       <div class="muted">#{{ d.id }} · {{ d.kind }}{% if d.label != d.target %} · {{ d.target }}{% endif %} ·
         {% if d.moves %}{{ d.moves }} album folder{{ "s" if d.moves != 1 }} · {{ "%.2f"|format(d.move_bytes / 1e9) }} GB{% else %}{{ d.files }} files · {{ "%.2f"|format(d.bytes / 1e9) }} GB{% endif %}</div>
       <div class="muted">planned {{ d.planned_at }}{% if d.planned_by %} by {{ d.planned_by }}{% endif %} · {{ d.summary }}</div>
@@ -92,7 +95,54 @@
   const msg = document.getElementById("msg");
   const focus = {{ focus|tojson }};
   // a run is a task the worker picks up: the card says so until it ends
-  if (document.querySelector("[data-running]")) setTimeout(() => location.reload(), 2000);
+  // What is ticked meanwhile stays ticked over that reload, and only that one:
+  // when the reload fails (an error, the sign-in page), old ticks must not come
+  // back later, unseen, into another delete. So they hold for a few seconds.
+  const ticks = [...document.querySelectorAll("input[data-tick]")];
+  const all = document.getElementById("all"), run = document.getElementById("ticked");
+  const KEPT = "yamlo-deletes-ticked";
+  let busy = false;
+  const reload = (keep = []) => { sessionStorage.setItem(KEPT, JSON.stringify({ at: Date.now(), keep })); location.reload(); };
+  const ticked = () => ticks.filter((t) => t.checked);
+  const later = () => setTimeout(() => busy ? later() : reload(ticked().map((t) => t.dataset.tick)), 2000);
+  const kept = JSON.parse(sessionStorage.getItem(KEPT) || "{}");
+  sessionStorage.removeItem(KEPT);
+  const fresh = Date.now() - kept.at < 10000 ? kept.keep : [];
+  ticks.forEach((t) => { t.checked = fresh.includes(t.dataset.tick); });
+  if (document.querySelector("[data-running]")) later();
+  // what the ticked ones do, the moves apart from the deletes
+  function sums() {
+    const on = ticked(), moves = on.filter((t) => +t.dataset.moves), dels = on.filter((t) => !+t.dataset.moves);
+    const add = (list, k) => list.reduce((n, t) => n + +t.dataset[k], 0);
+    const s = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const gb = (list) => `${(add(list, "bytes") / 1e9).toFixed(2)} GB`;
+    return { on, verb: [dels.length && "delete", moves.length && "move"].filter(Boolean).join(" and ") || "delete",
+      lines: [dels.length && `Delete for good: ${s(dels.length, "plan")}, ${s(add(dels, "files"), "file")}, ${gb(dels)}`,
+              moves.length && `Move to the quarantine, and remove from beets: ${s(moves.length, "plan")}, ${s(add(moves, "moves"), "album folder")}, ${gb(moves)}`].filter(Boolean),
+      size: gb(on) };
+  }
+  function show() {
+    if (!run) return;
+    const { on, verb, size } = sums();
+    run.disabled = !on.length;
+    run.textContent = `${verb} the ticked (${on.length}${on.length ? `, ${size}` : ""})`;
+    all.checked = on.length === ticks.length;
+    all.indeterminate = on.length > 0 && !all.checked;
+  }
+  show();
+  ticks.forEach((t) => t.addEventListener("change", show));
+  if (run) {
+    all.addEventListener("change", () => { ticks.forEach((t) => { t.checked = all.checked; }); show(); });
+    run.addEventListener("click", async () => {
+      const { on, lines } = sums();
+      const names = on.slice(0, 15).map((t) => `#${t.dataset.tick} ${t.parentElement.textContent}`);
+      if (on.length > names.length) names.push(`and ${on.length - names.length} more`);
+      if (!confirm(`${lines.join("\n")}\n\n${names.join("\n")}\n\nGo on?`)) return;
+      run.disabled = true;
+      try { await call("/api/v1/deletes/run", { deletes: on.map((t) => +t.dataset.tick) }); reload(); }
+      catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; show(); }
+    });
+  }
   if (focus.task != null) {
     const card = focus.delete != null && document.getElementById(`delete-${focus.delete}`);
     if (card) {
@@ -102,25 +152,28 @@
       msg.textContent = `Nothing to run: ${focus.note}`; msg.className = "muted";
     } else if (focus.state === "queued" || focus.state === "running") {
       msg.textContent = `Planning (task ${focus.task})…`; msg.className = "muted";
-      setTimeout(() => location.reload(), 2000);
+      later();
     } else {
       msg.textContent = `The plan (task ${focus.task}) is ${focus.state}: see the queue.`; msg.className = "bad";
     }
   }
-  async function call(url) {
-    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.detail || r.status);
-    return j;
+  async function call(url, body = {}) {
+    busy = true;
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || r.status);
+      return j;
+    } finally { busy = false; }
   }
   document.querySelectorAll("button[data-run]").forEach((b) => b.addEventListener("click", async () => {
     if (!confirm(`${b.dataset.verb || "Delete for good"}: ${b.dataset.label}?`)) return;
     b.disabled = true;
-    try { await call(`/api/v1/deletes/${b.dataset.run}/run`); location.reload(); }
+    try { await call(`/api/v1/deletes/${b.dataset.run}/run`); reload(ticked().map((t) => t.dataset.tick)); }
     catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; b.disabled = false; }
   }));
   document.querySelectorAll("button[data-cancel]").forEach((b) => b.addEventListener("click", async () => {
-    try { await call(`/api/v1/deletes/${b.dataset.cancel}/cancel`); location.reload(); }
+    try { await call(`/api/v1/deletes/${b.dataset.cancel}/cancel`); reload(ticked().map((t) => t.dataset.tick)); }
     catch (e) { msg.textContent = String(e.message || e); msg.className = "bad"; }
   }));
 </script>

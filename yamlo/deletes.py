@@ -222,17 +222,31 @@ def runs_waiting(conn) -> dict[int, int]:
 
 
 def queue_run(conn, delete_id: int, who: str) -> int:
-    row = get(conn, delete_id)
-    if row is None or row["state"] != "planned":
-        state = AS_WORDS.get(row["state"], f"is {row['state']}") if row else "is not there"
-        raise ValueError(f"delete {delete_id} {state}: only a planned one runs")
-    if conn.execute(
-        "SELECT 1 FROM tasks WHERE kind = 'delete-run' AND state IN ('queued', 'running')"
-        " AND json_extract(args, '$.delete') = ?",
-        (delete_id,),
-    ).fetchone():
-        raise ValueError(f"delete {delete_id} is queued already")
-    return tasks.enqueue(conn, "delete-run", {"delete": delete_id}, who=who)
+    return queue_runs(conn, [delete_id], who)[0]
+
+
+def queue_runs(conn, delete_ids: list[int], who: str) -> list[int]:
+    """A delete-run task for each of these plans, in this order; when one of
+    them cannot run, none is queued."""
+    ids, wrong = list(dict.fromkeys(delete_ids)), []
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        waiting = runs_waiting(conn)
+        for i in ids:
+            row = get(conn, i)
+            if row is None or row["state"] != "planned":
+                state = AS_WORDS.get(row["state"], f"is {row['state']}") if row else "is not there"
+                wrong.append(f"delete {i} {state}: only a planned one runs")
+            elif i in waiting:
+                wrong.append(f"delete {i} is queued already")
+        if wrong:
+            raise ValueError("; ".join(wrong))
+        out = [tasks.enqueue(conn, "delete-run", {"delete": i}, who=who) for i in ids]
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return out
 
 
 def cancel(conn, delete_id: int, who: str) -> bool:
