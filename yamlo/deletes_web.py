@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import db, deletes, tasks
 
@@ -22,6 +22,10 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 class PlanBody(BaseModel):
     kind: str
     target: str
+
+
+class RunBody(BaseModel):
+    deletes: list[int] = Field(min_length=1)
 
 
 def refuse(status: int, rule: str, detail: str) -> JSONResponse:
@@ -96,6 +100,22 @@ def register(app: FastAPI, settings, status, who) -> None:
         try:
             args = {"kind": body.kind, "target": body.target}
             return {"task": tasks.enqueue(c, "delete-plan", args, who=who(request))}
+        finally:
+            c.close()
+
+    @app.post("/api/v1/deletes/run")
+    def api_run_ticked(body: RunBody, request: Request):
+        """Run several plans, each as its own task. When one of them cannot
+        run any more, none is started."""
+        name = person(request)
+        if not name:
+            return refuse(403, "delete-needs-a-person", "a delete runs only from a signed-in person's session")
+        c = conn()
+        try:
+            try:
+                return {"tasks": deletes.queue_runs(c, body.deletes, name)}
+            except ValueError as e:
+                return refuse(409, "not-planned", f"nothing started: {e}")
         finally:
             c.close()
 

@@ -54,6 +54,42 @@ def test_only_a_person_runs_a_delete(tmp_path):
     assert page.status_code == 200 and "x.bin" in page.text
 
 
+def test_the_ticked_ones_run_together_or_not_at_all(tmp_path):
+    s = settings_for(tmp_path)
+    w = Worker(s, name="w")
+    client = TestClient(create_app(s))
+    files = [tmp_path / f"{n}.bin" for n in range(4)]
+    for f in files:
+        f.write_bytes(b"12345")
+    a, b, c, other = [planned(w.conn, [f], target=f.name) for f in files]
+    text = client.get("/deletes", headers=ME).text
+    assert text.count('data-tick="') == 4 and 'id="ticked"' in text
+    url = "/api/v1/deletes/run"
+    # an agent's token, or nobody: refused, as for one plan
+    tok = tokens.create(w.conn, "agent", "write")
+    for headers in ({"authorization": f"Bearer {tok}"}, {}):
+        r = client.post(url, json={"deletes": [a, b]}, headers=headers)
+        assert (r.status_code, r.json()["rule"]) == (403, "delete-needs-a-person")
+    assert client.post(url, json={"deletes": []}, headers=ME).status_code == 422
+    # one of them cancelled since the page was opened: none starts
+    deletes.cancel(w.conn, c, "alice")
+    r = client.post(url, json={"deletes": [a, b, c, 999]}, headers=ME)
+    assert (r.status_code, r.json()["rule"]) == (409, "not-planned")
+    assert f"delete {c} was cancelled" in r.json()["detail"] and "delete 999 is not there" in r.json()["detail"]
+    assert deletes.runs_waiting(w.conn) == {}
+    # the rest, one named twice: a task each, by the person, and the unticked one stays
+    r = client.post(url, json={"deletes": [a, b, a]}, headers=ME)
+    assert r.status_code == 200 and len(r.json()["tasks"]) == 2
+    assert [tasks.get(w.conn, t)["who"] for t in r.json()["tasks"]] == ["alice", "alice"]
+    r = client.post(url, json={"deletes": [b, other]}, headers=ME)
+    assert r.status_code == 409 and f"delete {b} is queued already" in r.json()["detail"]
+    text = client.get("/deletes", headers=ME).text
+    assert text.count('data-tick="') == 1 and f'data-tick="{other}"' in text
+    assert w.run_once() == "done" and w.run_once() == "done" and w.run_once() is None
+    assert [f.exists() for f in files] == [False, False, True, True]
+    assert [deletes.get(w.conn, i)["state"] for i in (a, b, c, other)] == ["ran", "ran", "cancelled", "planned"]
+
+
 def test_a_run_deletes_exactly_the_list(tmp_path):
     s = settings_for(tmp_path)
     w = Worker(s, name="w")

@@ -86,7 +86,7 @@ AFTER = [
     ("/covers", "Covers", "fix or replace a cover"),
     ("/doubles", "Doubles", "keep one of two copies of a release"),
     ("/audit", "Audit", "where every file is now, and what disagrees"),
-    ("/deletes", "Deletes", "what is planned to go; you run each delete"),
+    ("/deletes", "Deletes", "what is planned to go; you run the deletes"),
 ]
 
 
