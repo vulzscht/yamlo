@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import mutagen
 
-from . import cleanup, copies, db, deletes, library, links, spares, tasks
+from . import cleanup, copies, db, deletes, library, links, spares, tasks, various
 from . import library_files as lf
 from .artists import measure, skipped
 from .audio import flac_short, wv_image
@@ -84,15 +84,27 @@ def norm(text: str) -> str:
     return "".join(c for c in _plain(text) if c.isalnum())
 
 
+LEAD = {"", "the", "va", "various", "variousartists", "ost"}  # words that may stand before a name
+PART = re.compile(r"[–—:,/|+]|[\s_]-|-[\s_]")
+
+
 def holds(folder: str, artist: str) -> int:
-    """Whether a folder's name holds the artist's as whole words ("rem" is not
-    in "Rematch"): 2 at its start, 1 further on, 0 not at all."""
+    """Whether a folder's name has the artist's as whole words ("rem" is not
+    in "Rematch"): 2 at its start, 1 where a part of it starts (after a dash,
+    a year, "VA"), 0 otherwise. Amid other words it is one of them: a song
+    title can hold any name."""
     want = norm(artist)
     text = "".join(c for c in _plain(folder) if not unicodedata.combining(c))
-    words = [w for w in re.findall(r"\d+|[^\W\d_]+", text) if norm(w)]
+    found = [m for m in re.finditer(r"\d+|[^\W\d_]+", text) if norm(m[0])]
+    words = [m[0] for m in found]
     if not want or want not in "".join(words):
         return 0
+    solid = not re.search(r"\s", text)  # a name without spaces: its dashes part it
     for i in range(len(words)):
+        before = "".join(w for w in words[:i] if not w.isdigit())
+        gap = text[found[i - 1].end() : found[i].start()] if i else ""
+        if before not in LEAD and not (PART.search(gap) or (solid and "-" in gap)):
+            continue
         run = ""
         for w in words[i:]:
             run += w
@@ -200,30 +212,30 @@ def landed(settings, artist: str) -> tuple[set[str], set[str]]:
     return files, {t for t in tops if t.lower() not in VARIOUS}
 
 
-def in_library(settings, artist: str) -> list[dict]:
+def in_library(settings, artist: str | None) -> list[dict]:
     """The library's tracks by the artist, and what the artist's imports
-    brought under other names: title, seconds, lossless, path."""
+    brought under other names: title, seconds, lossless, path. None: all."""
     return in_beets(settings, artist) + in_discs(settings, artist)
 
 
-def in_discs(settings, artist: str) -> list[dict]:
+def in_discs(settings, artist: str | None) -> list[dict]:
     """`in_library` of the albums kept as whole discs."""
-    want, out = norm(artist), []
+    want, out = norm(artist or ""), []
     if not settings.app_db or not os.path.isfile(settings.app_db):
         return out
     conn = db.connect(settings.app_db)
     try:
         for a in wholes.all_there(conn):
-            mine = a["artist_folder"] == artist or norm(a["albumartist"]) == want
+            mine = artist is None or a["artist_folder"] == artist or norm(a["albumartist"]) == want
             out += [{"key": title_key(t["title"] or ""), "seconds": t["length"] or 0, "path": t["path"],
-                     "lossless": ext_of(t["path"]) != "mp3"}
+                     "disc": t["disc"], "lossless": ext_of(t["path"]) != "mp3"}
                     for t in wholes.items(a) if mine or norm(t["artist"] or "") == want]  # fmt: skip
     finally:
         conn.close()
     return out
 
 
-def in_beets(settings, artist: str) -> list[dict]:
+def in_beets(settings, artist: str | None) -> list[dict]:
     path = settings.beets_library
     if not path or not os.path.isfile(path):
         return []
@@ -234,10 +246,14 @@ def in_beets(settings, artist: str) -> list[dict]:
         who = [c for c in ("albumartist", "artist") if c in cols]
         if not who or not {"title", "length", "path"} <= cols:
             return []
+        root = os.path.abspath(str(settings.library_dir)) if settings.library_dir else ""
+        fields = "title, length, path, " + ", ".join(c if c in cols else "''" for c in ("format", "disc"))
+        if artist is None:
+            order = [c for c in ("album_id", "disc", "track") if c in cols] or ["path"]
+            return _tracks(root, conn.execute(f"SELECT {fields} FROM items ORDER BY {', '.join(order)}"))
         names = conn.execute(" UNION ".join(f"SELECT DISTINCT {c} FROM items WHERE norm({c}) = ?" for c in who),
                              [norm(artist)] * len(who)).fetchall()  # fmt: skip
         names = [r[0] for r in names]
-        root = os.path.abspath(str(settings.library_dir)) if settings.library_dir else ""
         files, tops = landed(settings, artist) if root else (set(), set())
 
         def ours(p) -> bool:
@@ -246,16 +262,19 @@ def in_beets(settings, artist: str) -> list[dict]:
 
         conn.create_function("ours", 1, ours, deterministic=True)
         marks = ", ".join("?" * len(names))
-        rows = conn.execute("SELECT title, length, path, " + ("format" if "format" in cols else "''")
-                            + " FROM items WHERE " + " OR ".join(f"{c} IN ({marks})" for c in who)
+        rows = conn.execute(f"SELECT {fields} FROM items WHERE " + " OR ".join(f"{c} IN ({marks})" for c in who)
                             + (" OR ours(path)" if files else ""),
                             names * len(who)).fetchall()  # fmt: skip
+        return _tracks(root, rows)
     finally:
         conn.close()
+
+
+def _tracks(root: str, rows) -> list[dict]:
     return [{"key": title_key(library.text(t) or ""), "seconds": n or 0,
-             "path": os.path.join(root, os.fsdecode(p or b"")),
+             "path": os.path.join(root, os.fsdecode(p or b"")), "disc": disc or 1,
              "lossless": ext_of(library.text(p) or "") in ("flac", "wv", "ape", "wav", "aiff") or f == "ALAC"}
-            for t, n, p, f in rows]  # fmt: skip
+            for t, n, p, f, disc in rows]  # fmt: skip
 
 
 # --- the comparison -----------------------------------------------------------------------------
@@ -310,8 +329,21 @@ class Finder:
 def shelved(settings, artist: str) -> tuple[Finder, int]:
     """The library to look in, each album folder as a release, by its files'
     audio too: an import gives tracks other titles, and many have none."""
-    tracks = in_library(settings, artist)
+    folders, n = _shelf(settings, in_library(settings, artist))
+    return Finder(list(folders.values())), n
 
+
+def shelved_any(settings, new: list[dict], stopping=lambda: False) -> tuple[Finder, int, dict]:
+    """`shelved` for a collection: the albums of the whole library that are
+    those of the releases, and the tracks found there (various.there)."""
+    tracks = in_library(settings, None)
+    albums, found = various.there(new, tracks, _album_dir, stopping)
+    mine = set(albums)
+    folders, n = _shelf(settings, [t for t in tracks if _album_dir(t["path"]) in mine])
+    return Finder([folders[a] for a in albums]), n, found
+
+
+def _shelf(settings, tracks: list[dict]) -> tuple[dict, int]:
     def audio(p: str) -> list[dict]:
         try:
             return [_audio(p)]
@@ -325,7 +357,7 @@ def shelved(settings, artist: str) -> tuple[Finder, int]:
         folders[_album_dir(a["path"])]["files"].append(a)
     for t in tracks:
         folders[_album_dir(t["path"])]["tracks"].append({**t, "file": t})
-    return Finder(list(folders.values())), len(tracks)
+    return folders, len(tracks)
 
 
 def _album_dir(path: str) -> str:
@@ -408,7 +440,7 @@ def still_broken(settings, artist: str) -> set[str]:
         return {p for p, ok in zip(paths, good, strict=True) if not ok}
 
 
-def compare(settings, artist: str, also: list[str], stopping=lambda: False, cache=None) -> dict:
+def compare(settings, artist: str, also: list[str], stopping=lambda: False, cache=None, collection=False) -> dict:
     down, top = downloads(settings), cleanup.artist_dir(settings, artist)
     names = tops(settings, artist, also)
     stamps = {n: stamp(os.path.join(down, n)) for n in names}  # first: what changes from here on was not seen
@@ -422,10 +454,13 @@ def compare(settings, artist: str, also: list[str], stopping=lambda: False, cach
     stops = still_broken(settings, artist) if old else set()
     good = [{**r, "files": [a for a in r["files"] if a["path"] not in stops],
              "tracks": [t for t in r["tracks"] if t["file"]["path"] not in stops]} for r in old]  # fmt: skip
-    lib, shelf = shelved(settings, artist)
+    if collection:
+        lib, shelf, found = shelved_any(settings, new, stopping)
+    else:
+        (lib, shelf), found = shelved(settings, artist), {}
 
     def held(t: dict) -> set[tuple[int, bool]]:
-        return lib.track(t) | lib.file(t["file"])
+        return lib.track(t) | lib.file(t["file"]) | found.get(id(t), set())
 
     in_old, in_new = Finder(good), Finder(new)
     # copies of one album whose titles are written otherwise
@@ -528,7 +563,7 @@ def step_compare(run: tasks.Run) -> dict:
         raise tasks.Stopped(f"not an artist's folder: {artist}")
     row = run.conn.execute("SELECT also FROM brings WHERE artist = ?", (artist,)).fetchone()
     also = json.loads(row["also"]) if row else []
-    result = compare(s, artist, also, run.stopping, copies.Cache(run.conn))
+    result = compare(s, artist, also, run.stopping, copies.Cache(run.conn), artist in various.groups(run.conn))
     done = summary(result)
     run.conn.execute(
         """INSERT INTO brings (artist, summary, result, task_id, updated) VALUES (?, ?, ?, ?, ?)

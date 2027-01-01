@@ -42,6 +42,7 @@
   <div class="tools"><button id="compare"{% if not a.summary %} class="main"{% endif %}>{{ label(a.block) }}</button>
     {% if rest %}<select id="also" aria-label="Another folder of the downloads"><option value="">with another folder of the downloads…</option>{% for f in rest %}<option>{{ f }}</option>{% endfor %}</select>{% endif %}
     {% if a.aside and a.status in ("imported", "parked", "freed") %}<button id="plan">plan the delete of what was set aside</button>{% endif %} <span id="msg" class="muted"></span></div>
+  {% if a.block.various %}<p class="muted">A collection: held against the whole library, album by album.</p>{% endif %}
   <h2>Folders of the downloads{% if a.block.folders %}: <span class="{{ "warn" if a.block.new or a.block.changed else "muted" }}">{{ covered(a.block) }}</span>{% endif %}</h2>
   {% if a.block.folders %}{{ lines(a.block) }}{% else %}<p class="muted">None is named after this artist. Choose one above, or press {{ label(a.block) }}: it also finds those that share a file with the artist's folder.</p>{% endif %}
   {{ how([

@@ -56,12 +56,12 @@ def test_folders_stand_under_their_artist_and_say_what_was_compared(s):
     assert states(b["Band"]) == [("Band - One", "not compared", 0), ("Band live", "not compared", 0)]
     # one folder added by hand; two more turn up after the comparison
     app, _ = compared(s, also=["Side job"])
-    tune(s.downloads_dir / "aa new Band" / "G" / "G.wav", 30)
+    tune(s.downloads_dir / "VA - Band" / "G" / "G.wav", 30)
     tune(s.downloads_dir / "Band, more" / "H" / "H.wav", 30)
     tune(s.downloads_dir / "Band live" / "I" / "I.wav", 30)
     b = blocks(s)
     assert states(b["Band"]) == [
-        ("aa new Band", "not compared", 0), ("Band, more", "not compared", 0), ("Band live", "changed", 1),
+        ("Band, more", "not compared", 0), ("VA - Band", "not compared", 0), ("Band live", "changed", 1),
         ("Band - One", "compared", 2), ("Side job", "compared", 1)]  # fmt: skip
     assert (b["Band"]["new"], b["Band"]["changed"], b["Band"]["also"]) == (2, 1, ["Side job"])
     page = TestClient(create_app(s)).get("/downloads").text
@@ -69,13 +69,13 @@ def test_folders_stand_under_their_artist_and_say_what_was_compared(s):
     assert "3 of 5 folders compared, 1 changed since" in said and "Compare with 2 new folders" in said
     assert re.search(r"4 releases · \d worth bringing in · 4 new tracks", said)
     assert re.search(r"Band - One compared \d{4}-\d\d-\d\d \d\d:\d\d UTC, 2 releases", said)
-    assert "Band live changed since compared" in said and "aa new Band not compared yet" in said
-    assert "Quiet Trio its only folder not compared yet Quiet Trio box not compared yet Compare" in said
-    # a folder no artist has waits at the bottom, with a field for one
-    assert "No artist yet (1)" in said and page.count('<form data-folder="Mystery tape">') == 1
+    assert "Band live changed since compared" in said and "VA - Band not compared yet" in said
+    assert "Quiet Trio its only folder not compared yet Quiet Trio box not compared yet move to Various Artists" in said
+    # a folder no artist has waits under Various Artists, with a field for one
+    assert "Various Artists (1)" in said and page.count('<form data-folder="Mystery tape">') == 1
     # the same lines on the artist's own page; only folders not listed there are offered to add
     page = TestClient(create_app(s)).get("/downloads/Band").text
-    assert "3 of 5 folders compared, 1 changed since" in text(page) and "aa new Band not compared yet" in text(page)
+    assert "3 of 5 folders compared, 1 changed since" in text(page) and "VA - Band not compared yet" in text(page)
     assert re.findall(r"<option>(.*?)</option>", page) == ["Mystery tape", "Quiet Trio box"]
     # the button of the block takes them all, those by hand too
     r = app.post("/api/v1/downloads/Band/compare", json={"also": b["Band"]["also"]})
@@ -219,7 +219,7 @@ def test_the_words_of_a_block(new, changed, n, updated, said, button):
 def test_only_known_artists_get_a_block(s, monkeypatch):
     monkeypatch.setattr(cli, "load", lambda: s)
     artist(s, "Classics", "REM", "The Quiet Trio", "Band (2)")
-    folders = ("Band - Original Classics", "Tournament Rematch", "R.E.M. - Live", "Quiet Trio1.AAC", "Old Classics",
+    folders = ("Band - Original Classics", "Tournament Rematch", "R.E.M. - Live", "Quiet Trio1.AAC", "VA - Classics",
                "Newcomer & Sons [FLAC]", "The Newcomer and Sons 2")  # fmt: skip
     for f in folders:
         (s.downloads_dir / f).mkdir(parents=True)
@@ -230,7 +230,7 @@ def test_only_known_artists_get_a_block(s, monkeypatch):
 
     # no list: all of the queue; the name at the start wins over a longer one further on
     by, rest = shown()
-    assert by["Classics"] == ["Old Classics"] and by["REM"] == ["R.E.M. - Live"] and "Tournament Rematch" in rest
+    assert by["Classics"] == ["VA - Classics"] and by["REM"] == ["R.E.M. - Live"] and "Tournament Rematch" in rest
     names = s.data_dir / "known.txt"
     names.parent.mkdir(exist_ok=True)
     names.write_text("Band\nR.E.M.\n\nThe Quiet Trio\nNewcomer and Sons\nElsewhere\n", encoding="utf-8")
@@ -238,13 +238,13 @@ def test_only_known_artists_get_a_block(s, monkeypatch):
     by, rest = shown()
     assert by == {"Band": ["Band - Original Classics"], "REM": ["R.E.M. - Live"],
                   "Newcomer and Sons": ["Newcomer & Sons [FLAC]", "The Newcomer and Sons 2"]}  # fmt: skip
-    assert rest == ["Old Classics", "Quiet Trio1.AAC", "Tournament Rematch"]
+    assert rest == ["Quiet Trio1.AAC", "Tournament Rematch", "VA - Classics"]
     # an empty file is a mistake, not an empty list
     names.write_text("\n", encoding="utf-8")
     assert cli.main(["known-artists", str(names)]) == 1 and shown() == (by, rest)
     # compared by hand counts
     assert TestClient(create_app(s)).post("/api/v1/downloads/Classics/compare", json={}).status_code == 200
-    assert shown()[0]["Classics"] == ["Old Classics"]
+    assert shown()[0]["Classics"] == ["VA - Classics"]
 
 
 def test_a_name_in_a_folders_name_is_whole_words():
@@ -252,5 +252,8 @@ def test_a_name_in_a_folders_name_is_whole_words():
         ("Tournament Rematch", "REM", 0), ("R.E.M. - Live", "REM", 2), ("Dream1.AAC", "Dream", 2),
         ("Dreamers", "Dream", 0),
         ("Name_-_Album_[2011]", "Name", 2), ("Live - Сектор", "СЕКТОР", 1), ("The Name", "Name", 2), ("Album", "", 0),
+        ("One Name Can Lead", "Name", 0), ("The Best of Name", "Name", 0), ("VA - Name - Album", "Name", 1),
+        ("V.A. -2002- Name", "Name", 1), ("1992 Name live", "Name", 1), ("VA-Name-Album-2001", "Name", 1),
+        ("Semi-Name of it", "Name", 0), ("Other, Name", "Name", 1), ("Songs–Name", "Name", 1),
         ("Björk - Post", "Bjork", 2), ("B-52's", "B52s", 2), ("Ghosts and Co", "Ghosts & Co", 2)):  # fmt: skip
         assert bring.holds(folder, artist) == how, (folder, artist)
