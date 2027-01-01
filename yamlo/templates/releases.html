@@ -1,0 +1,199 @@
+{% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo new releases</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --warn: #b54708; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 26px 0 6px; }
+    a { color: inherit; }
+    .muted { color: var(--muted); } .bad { color: var(--bad); } .ok { color: var(--ok); }
+    .kinds { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; margin: 10px 0 0; padding: 0; border: 0; }
+    .kinds legend { float: left; padding: 0; color: var(--muted); }
+    .kinds input { margin: 0 4px 0 0; vertical-align: middle; }
+    .rel { display: flex; gap: 12px; align-items: flex-start; border-bottom: 1px solid var(--line); padding: 7px 0; }
+    .rel[hidden], .rel > button[hidden] { display: none; }
+    .rel > details { flex: 1; min-width: 0; }
+    .rel > button { flex: none; }
+    .rel summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 0 12px; padding: 4px 0; list-style: none; }
+    .rel summary::-webkit-details-marker { display: none; }
+    .rel summary::before { content: "▸"; flex: none; width: 12px; margin-right: -4px; color: var(--muted); }
+    .rel details[open] summary::before { content: "▾"; }
+    summary:focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+    .rel .day { flex: none; width: 92px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .rel .name { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+    .rel .name b { font-weight: 600; }
+    .rel .kind { flex: none; color: var(--muted); font-size: 13px; }
+    .in { padding: 6px 0 10px; }
+    .in .row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 6px 0; }
+    .in form { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 6px 0; }
+    input[type="text"] { font: inherit; font-size: 14px; background: var(--btn); color: var(--fg); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 8px; flex: 1 1 240px; min-width: 0; }
+    .found { list-style: none; margin: 8px 0 0; padding: 0; }
+    .found li { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+    .found .what { flex: 1 1 300px; min-width: 0; overflow-wrap: anywhere; }
+    .found .facts { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; flex: 0 1 auto; }
+    .rest summary { cursor: pointer; }
+    .rest { margin-top: 26px; }
+    .rest li { margin: 4px 0; overflow-wrap: anywhere; }
+    @media (min-width: 641px) { .in { padding-left: 124px; } }
+  </style>
+</head>
+<body>
+{{ menu("/releases") }}
+{% set months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] %}
+{% set words = {"album": "album", "ep": "EP", "soundtrack": "soundtrack", "live": "live", "compilation": "compilation", "remix": "remixes", "single": "single", "other": "other"} %}
+{% macro day(d) %}<time datetime="{{ d }}">{{ d[8:]|int }} {{ months[d[5:7]|int - 1] }} {{ d[:4] }}</time>{% endmacro %}
+{% macro release(r, sent=False) %}
+<section class="rel" data-group="{{ r.group }}" data-kind="{{ r.kind }}"{% if sent %} data-sent{% endif %}>
+  <details>
+    <summary><span class="day">{{ day(r.date) }}</span> <span class="name"><b>{{ r.artist }}</b> · {{ r.title }}</span>
+      <span class="kind">{{ words[r.kind] }}</span>{% if sent %} <span class="how-far muted" role="status">…</span>{% endif %}</summary>
+    <div class="in">
+      {% if sent %}<div class="muted">{{ r.torrent_name }}</div>{% endif %}
+      <div class="row"><a href="https://musicbrainz.org/release-group/{{ r.group }}" target="_blank" rel="noopener">MusicBrainz</a>
+        <a href="/library?q={{ r.library_artist|urlencode }}">{{ r.library_artist }} in the library</a>
+        <button type="button" data-unfollow="{{ r.artist_id }}">stop following {{ r.name }}</button>{% if sent %} <button type="button" data-show="{{ r.group }}">back to the list</button>{% endif %}</div>
+      {% if d.can_search %}<form><input type="text" name="query" value="{{ r.query }}" maxlength="200" required aria-label="Search for {{ r.title }}"> <button{% if not sent %} class="choose"{% endif %}>search{% if sent %} again{% endif %}</button></form>
+      <div class="says muted" role="status"></div><ul class="found"></ul>{% endif %}
+    </div>
+  </details>
+  {% if sent %}<button type="button" class="next choose" data-artist="{{ r.library_artist }}" hidden>compare</button>{% else %}<button type="button" data-hide="1" aria-label="Hide {{ r.title }}">hide</button>{% endif %}
+</section>
+{% endmacro %}
+<main>
+  <h1>New releases</h1>
+  <p class="muted"><a href="/">yamlo</a> · by the {{ "{:,}".format(d.artists) }} artists of the library{% if d.checked %} · list of {{ d.checked[:16]|replace("T", " ") }} UTC{% endif %}</p>
+  <div class="tools">{% if d.configured %}<button class="main" type="button" id="check"{% if d.checking %} disabled{% endif %}>check now</button>{% endif %} <span id="msg" class="{{ "bad" if d.trouble and not d.checking else "muted" }}" role="status">{% if d.checking %}the check is queued; reload in a minute{% elif d.trouble %}the last check: {{ d.trouble }}{% endif %}</span></div>
+  {{ how([
+  "Once a day yamlo reads ListenBrainz's public list of releases, 90 days back and ahead, and keeps those by artists who have an album in the library. What the library has is left out.",
+  "Click a release to open it. <b>search</b> looks for it over your Prowlarr indexers; change the words if nothing fits.",
+  "<b>download</b> beside a result sends that torrent to qBittorrent. Its progress shows here.",
+  "When it is done, press <b>compare</b>: it goes on to <a href='/downloads'>Downloads</a>, where you bring it in like any other download.",
+  "<b>hide</b> puts a release out of the list. <b>stop following</b>, inside it, leaves out everything by that artist."],
+  note="Nothing is downloaded by itself. An album without a MusicBrainz artist in the library is not followed.") }}
+  {% if not d.configured %}<p class="bad">No beets library.</p>{% else %}
+  {% if not d.can_search %}<p class="muted">Searching needs Prowlarr: set YAMLO_PROWLARR_URL and YAMLO_PROWLARR_API_KEY.</p>{% elif not d.can_send %}<p class="muted">Downloading needs qBittorrent: set YAMLO_QBITTORRENT_URL.</p>{% endif %}
+  {% if d.sent %}<h2>Downloading</h2>{% for r in d.sent %}{{ release(r, True) }}{% endfor %}{% endif %}
+  <fieldset class="kinds"><legend>Show</legend>{% for k, name, on in kinds %}<label><input type="checkbox" value="{{ k }}"{% if on %} checked{% endif %}>{{ name }} <span class="muted">{{ (d.coming + d.out)|selectattr("kind", "equalto", k)|list|length }}</span></label>{% endfor %}</fieldset>
+  {% for name, rows in [("Out", d.out), ("Coming", d.coming)] %}
+  <div class="part"><h2>{{ name }} (<span class="count">{{ rows|length }}</span>)</h2>
+  {% for r in rows %}{{ release(r) }}{% endfor %}
+  <p class="none muted"{% if rows %} hidden{% endif %}>{% if d.checked %}Nothing of the kinds ticked above.{% else %}Not checked yet.{% endif %}</p></div>
+  {% endfor %}
+  {% if d.in_library %}<p class="muted">{{ d.in_library }} more {{ "is" if d.in_library == 1 else "are" }} in the library.</p>{% endif %}
+  {% if d.hidden %}<details class="rest"><summary>Hidden ({{ d.hidden|length }})</summary><ul>{% for r in d.hidden %}<li>{{ r.artist }} · {{ r.title }} <button type="button" data-show="{{ r.group }}">show again</button></li>{% endfor %}</ul></details>{% endif %}
+  {% if d.not_followed %}<details class="rest"><summary>Artists not followed ({{ d.not_followed|length }})</summary><ul>{% for a in d.not_followed %}<li>{{ a.name or a.id }} <button type="button" data-follow="{{ a.id }}">follow again</button></li>{% endfor %}</ul></details>{% endif %}
+  {% endif %}
+</main>
+<script>
+  const msg = document.getElementById("msg"), CAN_SEND = {{ d.can_send|tojson }};
+  const say = (text, bad) => { msg.textContent = text; msg.className = bad ? "bad" : "muted"; };
+  async function ask(url, body) {
+    const r = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : r.status);
+    return j;
+  }
+  const act = async (url, body) => { try { await ask(url, body); location.reload(); } catch (e) { say(e.message, true); } };
+  const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; };
+  const size = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`;
+
+  // which kinds are shown is kept in this browser
+  const KEPT = "yamlo.releases.kinds", ticks = [...document.querySelectorAll(".kinds input")];
+  let kept = {};
+  try { kept = JSON.parse(localStorage.getItem(KEPT)) || {}; } catch { /* none kept */ }
+  ticks.forEach(t => { if (t.value in kept) t.checked = kept[t.value]; });
+  function show() {
+    const on = new Set(ticks.filter(t => t.checked).map(t => t.value));
+    document.querySelectorAll(".part").forEach(p => {
+      const rows = [...p.querySelectorAll(".rel")];
+      rows.forEach(r => { r.hidden = !on.has(r.dataset.kind); });
+      const n = rows.filter(r => !r.hidden).length;
+      p.querySelector(".count").textContent = n;
+      p.querySelector(".none").hidden = n > 0;
+    });
+  }
+  ticks.forEach(t => { t.onchange = () => {
+    kept[t.value] = t.checked;
+    try { localStorage.setItem(KEPT, JSON.stringify(kept)); } catch { /* not kept */ }
+    show();
+  }; });
+  show();
+
+  const check = document.getElementById("check");
+  if (check) check.onclick = async () => {
+    check.disabled = true;
+    try { await ask("/api/v1/releases/check", {}); say("the check is queued; reload in a minute"); }
+    catch (e) { say(e.message, true); check.disabled = false; }
+  };
+  document.querySelectorAll("[data-unfollow]").forEach(b => { b.onclick = () => act("/api/v1/releases/follow", { artist: b.dataset.unfollow, follow: false }); });
+  document.querySelectorAll("[data-follow]").forEach(b => { b.onclick = () => act("/api/v1/releases/follow", { artist: b.dataset.follow, follow: true }); });
+  document.querySelectorAll("[data-show]").forEach(b => { b.onclick = () => act(`/api/v1/releases/${b.dataset.show}/hide`, { hidden: false }); });
+  document.querySelectorAll("[data-hide]").forEach(b => { b.onclick = async () => {
+    const r = b.closest(".rel");
+    try { await ask(`/api/v1/releases/${r.dataset.group}/hide`, { hidden: true }); r.remove(); show(); } catch (e) { say(e.message, true); }
+  }; });
+
+  document.querySelectorAll(".rel form").forEach(f => { f.onsubmit = async e => {
+    e.preventDefault();
+    const rel = f.closest(".rel"), says = rel.querySelector(".says"), list = rel.querySelector(".found"), b = f.querySelector("button");
+    const at = `/api/v1/releases/${rel.dataset.group}`;
+    b.disabled = true; list.replaceChildren();
+    says.className = "says muted"; says.textContent = "searching; this can take a minute";
+    try {
+      const j = await ask(`${at}/search?query=${encodeURIComponent(f.elements.query.value)}`);
+      says.textContent = j.results.length ? `${j.results.length} found, the best seeded first` : "nothing found; try fewer words";
+      for (const x of j.results) {
+        const li = el("li"), what = el("span", "what");
+        const name = x.page ? el("a", "", x.title) : el("span", "", x.title);
+        if (x.page) { name.href = x.page; name.target = "_blank"; name.rel = "noopener noreferrer"; }
+        what.append(name);
+        li.append(what, el("span", "facts", [x.indexer, size(x.size), `${x.seeders} seed${x.seeders === 1 ? "" : "s"}`, x.date].filter(Boolean).join(" · ")));
+        if (CAN_SEND) {
+          const get = el("button", "", "download"); get.type = "button"; get.setAttribute("aria-label", `Download ${x.title}`);
+          get.onclick = async () => {
+            list.querySelectorAll("button").forEach(o => { o.disabled = true; });
+            says.className = "says muted"; says.textContent = "sending it to qBittorrent";
+            try { await ask(`${at}/get`, { id: x.id }); location.reload(); }
+            catch (e) { says.className = "says bad"; says.textContent = e.message; list.querySelectorAll("button").forEach(o => { o.disabled = false; }); }
+          };
+          li.append(get);
+        }
+        list.append(li);
+      }
+    } catch (e) { says.className = "says bad"; says.textContent = e.message; }
+    b.disabled = false;
+  }; });
+
+  // how far the sent ones are
+  const sent = [...document.querySelectorAll(".rel[data-sent]")];
+  async function look() {
+    let far = {}, trouble = "";
+    try { far = await ask("/api/v1/releases/torrents"); } catch (e) { trouble = e.message; }
+    let going = false;
+    for (const r of sent) {
+      const t = far[r.dataset.group], s = r.querySelector(".how-far"), next = r.querySelector(".next");
+      s.textContent = t ? (t.done ? "downloaded" : `${t.state}, ${t.progress}%`) : trouble || "not known";
+      s.className = `how-far ${!t || ["error", "files missing", "no longer there"].includes(t.state) ? "bad" : t.done ? "ok" : "muted"}`;
+      next.hidden = !(t && t.folder);
+      if (t && t.folder) next.onclick = async () => {
+        const at = encodeURIComponent(next.dataset.artist);
+        try { await ask(`/api/v1/downloads/${at}/compare`, { also: [t.folder] }); location.href = `/downloads/${at}`; } catch (e) { say(e.message, true); }
+      };
+      going = going || !!trouble || !!(t && !t.done);
+    }
+    if (going) setTimeout(look, 10000);
+  }
+  if (sent.length) look();
+</script>
+</body>
+</html>

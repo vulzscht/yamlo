@@ -315,6 +315,28 @@ MIGRATIONS = [
     );
     CREATE INDEX skips_artist ON skips (artist, state);
     """,
+    # new and coming releases by the library's artists (releases.py), one row
+    # per MusicBrainz release group; `state`: "", "hidden" or "sent" (to the
+    # torrent client: `torrent` is its infohash)
+    """
+    CREATE TABLE new_releases (
+        group_id TEXT PRIMARY KEY,
+        artist TEXT NOT NULL,
+        artist_ids TEXT NOT NULL DEFAULT '[]',
+        credits INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL,
+        date TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT '',
+        second TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT '',
+        torrent TEXT NOT NULL DEFAULT '',
+        torrent_name TEXT NOT NULL DEFAULT '',
+        who TEXT NOT NULL DEFAULT '',
+        seen INTEGER NOT NULL DEFAULT 0,
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX new_releases_date ON new_releases (date);
+    """,
 ]
 
 

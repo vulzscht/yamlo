@@ -72,6 +72,18 @@ in the music server, step by step, with the two ways a release can go: one
 file per track, or one file per disc with a cue sheet, which is never cut.
 A box opens the page where its step is done or seen, where there is one.
 
+The New releases page (`/releases`) lists new and coming albums by the artists
+who have an album in the library. Once a day yamlo reads ListenBrainz's public
+list (everything released in the last 90 days or due in the next 90) and keeps
+what carries the MusicBrainz id of one of them; nothing about the library is
+sent. What the library has is left out; a person can hide a release, or stop
+following an artist. With Prowlarr, a release can be searched for over its
+indexers from there, and with qBittorrent, one of the torrents found goes to
+it, into the downloads folder; the page shows how far it is, and hands it on to
+the Downloads page when it is done. Nothing is downloaded but what a person
+(or a program with a write token) picks. The addresses Prowlarr answers with
+hold keys, so they never leave the server.
+
 The Downloads page (`/downloads`) stands by artist: a block, closed until it
 is clicked, with all of the artist's downloads folders, and one button that compares them together. Each
 folder's line says when it was compared and how many releases it has, that
@@ -162,6 +174,9 @@ worker` as the second container of the same pod.
 | `YAMLO_HTTP_CACHE_DIR` | answers from MusicBrainz and Discogs, kept so a run again costs minutes; hundreds of MB over a large collection | `<data dir>/http-cache` |
 | `YAMLO_REQUIRE_IDENTITY` | every request must name who makes it: the forward auth's `X-authentik-username`, or an agent token. Turn it on wherever others can reach the app | off |
 | `YAMLO_NAVIDROME_URL`, `YAMLO_NAVIDROME_USER`, `YAMLO_NAVIDROME_PASSWORD` | Navidrome and an app user (an admin, for scans): scan status and scans (Subsonic), missing files and stars and plays (its own API). The password goes to that address only. Unset: the Navidrome page says so and no scan is queued | unset |
+| `YAMLO_PROWLARR_URL`, `YAMLO_PROWLARR_API_KEY`, `YAMLO_PROWLARR_INDEXERS` | Prowlarr, for searching a new release: torrents in the audio categories, over the indexers with these ids (comma-separated; none: all). The key goes to that address only. An indexer set to Redirect there cannot be downloaded from | unset |
+| `YAMLO_QBITTORRENT_URL`, `YAMLO_QBITTORRENT_CATEGORY` | qBittorrent, which a found release is sent to, and the category whose folder is `YAMLO_DOWNLOADS_DIR` | unset |
+| `YAMLO_QBITTORRENT_USER`, `YAMLO_QBITTORRENT_PASSWORD` | its login, when it asks for one | unset |
 | `YAMLO_INTAKE_DIR`, `YAMLO_DOWNLOADS_DIR` | the Lidarr intake: Lidarr's media folder, hard-linked into the library every 6 hours; and the torrent client's downloads folder, whose hard links hold back the tag write. Both set: the `intake` schedule is on; on one filesystem with the library | unset |
 | `YAMLO_PLAY_DIR` | the "just play" folder: folders put there from `/play` or by a `.justplay` file are hard-linked as they are, with a clean cue sheet per disc image and a cover, no tagging and no review. A library of its own in a music server that reads cue sheets; on one filesystem with the collection, outside `YAMLO_LIBRARY_DIR`. Unset: off | unset |
 | `YAMLO_REBUILD_DIR` | the records the library can be made again from, and the script that does it (below). On another disk than the collection, and in a backup. Mostly covers: count 1 to 2 MB per album. Unset: off | unset |
