@@ -128,6 +128,53 @@ def test_the_page_lists_artists_then_one_artists_cards(tmp_path):
     assert "Band B" in only and "Band A" not in only.split("<h2>Artists")[1]
 
 
+def test_later_runs_are_one_artist_and_the_finished_are_hidden(tmp_path):
+    s, conn, client, ids = setup(tmp_path)
+    inbox = tmp_path / "inbox"
+    conn.execute("INSERT INTO artists (name, updated) VALUES ('Band C', ?)", (db.now(),))
+    runs = {"Band A (2)": "Third Album", "Band C (2)": "Alone", "Band D (2)": "Own Number"}
+    for name, album in runs.items():
+        ids[name] = add(conn, inbox / name / album, name)
+    more = add(conn, inbox / "Band A (3)" / "Fourth Album", "Band A (3)")
+    conn.execute("INSERT INTO picks (album_id, kind, value, who, at) VALUES (?, 'release', ?, 'bob', ?)",
+                 (ids["Band A (2)"], MB2, db.now()))  # fmt: skip
+    review.refresh(conn, ids["Band A (2)"])
+    for aid in (more, ids["Band C (2)"], ids["noartist"]):
+        picks.record(conn, aid, None, "imported", MB2, 3, "3 verified")
+
+    def listed(**params):
+        page = client.get("/review", params=params).text.split("<h2>Artists")[1]
+        return re.findall(r'<tr><td><a href="[^"]*">([^<]+)</a>', page)
+
+    # one row per artist; the number stays where no artist has the name without it
+    assert listed() == ["Band A", "Band D (2)"]
+    page = client.get("/review").text
+    assert "2 finished, not shown" in page and 'href="/review?finished=true"' in page
+    assert listed(finished=True) == ["Band A", "Band B", "Band C", "Band D (2)"]
+    assert listed(group="done") == ["Band A", "Band B", "Band C"]  # a status asked for hides nobody
+    arts = {a["artist"]: a for a in client.get("/api/v1/review/artists").json()}
+    assert arts["Band A"]["folders"] == ["Band A", "Band A (2)", "Band A (3)"]
+    assert arts["Band A"]["total"] == 7 and arts["Band A"]["done"] == 1 and arts["Band B"]["open"] == 0
+    # an artist is every run; a run's own name is that run
+    one = client.get("/review", params={"artist": "Band A"}).text
+    assert "First Album" in one and "Third Album" in one and "Fourth Album" in one
+    assert "/audit/Band%20A%20%282%29" in one
+    run = client.get("/review", params={"artist": "Band A (2)"}).text
+    assert "Third Album" in run and "First Album" not in run and "Fourth Album" not in run
+    assert client.get("/api/v1/albums", params={"artist": "Band A"}).json()["total"] == 7
+    assert client.get("/api/v1/albums", params={"artist": "Band A (2)"}).json()["total"] == 1
+    assert client.get("/api/v1/picks", params={"artist": "Band A"}).json()["total"] == 2
+    # a search has one heading per artist
+    found = client.get("/review", params={"q": "album"}).text
+    assert len(re.findall(r'<h2><a href="/review[^"]*">Band A</a>', found)) == 1
+    # the import takes the picked cards of every run it names
+    assert re.findall(r'data-artist="([^"]+)" data-n="(\d+)"', page) == [("Band A", "2")]
+    plan = client.post("/api/v1/picks/import", params={"dry_run": True}, json={"artist": "Band A"}, headers=ME).json()
+    assert {a["id"] for a in plan["albums"]} == {ids["auto"], ids["Band A (2)"]}
+    plan = client.post("/api/v1/picks/import", params={"dry_run": True}, json={"artist": "Band A (2)"}, headers=ME)
+    assert [a["id"] for a in plan.json()["albums"]] == [ids["Band A (2)"]]
+
+
 def test_the_page_pages_an_artist_with_many_cards(tmp_path, monkeypatch):
     s, conn, client, ids = setup(tmp_path)
     from yamlo import review_web

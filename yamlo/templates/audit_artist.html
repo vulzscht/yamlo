@@ -32,7 +32,7 @@
 {{ menu("/audit") }}
 <main>
   <h1>Audit: {{ a.artist }}</h1>
-  <p class="muted"><a href="/audit">audit</a> · <a href="/review?a={{ a.artist|urlencode }}">review cards</a>
+  <p class="muted"><a href="/audit">audit</a> · <a href="/review?artist={{ a.artist|urlencode }}">review cards</a>
   {% if a.updated %} · audited {{ a.updated[:16].replace("T", " ") }}{% endif %}</p>
   <div class="tools"><button id="again" class="main">audit again</button> <span id="msg"></span></div>
   {{ how([
@@ -54,7 +54,7 @@
       <li class="{{ 'bad' if f.kind == 'missing' or (f.kind == 'card' and not f.label) else 'warn' }}"><b>{{ f.label or {"missing": "missing", "card": "card disagrees", "incomplete": "incomplete album", "check": "import check", "leftovers": "leftovers"}[f.kind] }}</b>:
         <span style="color: var(--fg)">{{ f.text }}</span>
         {% if f.kind == "incomplete" %} <a class="small" href="/covers?q={{ f.album }}">album {{ f.album }}</a> <span class="muted small">{{ rel(f.folder, lib) }}</span>{% endif %}
-        {% if f.kind == "card" %} <a class="small" href="/review?a={{ a.artist|urlencode }}">card</a>{% if f.album %} · <a class="small" href="/covers?q={{ f.album }}">album {{ f.album }}</a>{% endif %}{% endif %}
+        {% if f.kind == "card" %} <a class="small" href="/review?artist={{ a.artist|urlencode }}">card</a>{% if f.album %} · <a class="small" href="/covers?q={{ f.album }}">album {{ f.album }}</a>{% endif %}{% endif %}
         {% if f.kind == "leftovers" %} <span class="muted small">({{ f.folders[:8]|join(", ") }}{% if f.folders|length > 8 %}, …{% endif %})</span>{% endif %}
         {% if f.files %}<details class="small"><summary class="muted">{{ f.files|length }} file(s)</summary>{% for p in f.files %}<div>{{ rel(p, source) }}</div>{% endfor %}</details>{% endif %}
       </li>
@@ -69,7 +69,7 @@
         <span class="{{ 'bad' if d.status.startswith('MISSING') else ('ok' if d.status == 'in the library' else '') }}">{{ d.status }}</span>
         <span class="small">
           {% for al in d.albums %}<div>library: <a href="/covers?q={{ al.id }}">{{ rel(al.folder, lib) or al.name }}</a></div>{% endfor %}
-          {% for c in d.cards %}<div>review: <a href="/review?a={{ a.artist|urlencode }}">{{ c.name }}</a> <span class="muted">(card says {{ c.status }})</span></div>{% endfor %}
+          {% for c in d.cards %}<div>review: <a href="/review?artist={{ a.artist|urlencode }}">{{ c.name }}</a> <span class="muted">(card says {{ c.status }})</span></div>{% endfor %}
           {% if d.leftovers.audio %}<div class="warn">{{ d.leftovers.audio|length }} audio file(s) the import never saw</div>{% endif %}
           {% if d.leftovers.other %}<div class="muted">left in the source: {% for k, v in d.leftovers.other.items() %}{{ v }} {{ k }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
         </span>
