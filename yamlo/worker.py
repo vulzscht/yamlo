@@ -43,6 +43,7 @@ from . import (
     picks,  # noqa: F401  (registers the import-picks kind)
     play,
     play_over,  # noqa: F401  (registers its delete kind)
+    releases,
     rematch,  # noqa: F401  (registers the rematch kind)
     split_pair,  # noqa: F401  (registers the split-pair kind)
     splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)
@@ -65,6 +66,7 @@ SCHEDULES = {
     "cards": (cards.KIND, cards.SCHEDULE_MINUTES, cards.configured),
     "play": (play.MARKED, play.SCHEDULE_MINUTES, play.configured),
     "rebuild": (rebuild.KIND, rebuild.SCHEDULE_MINUTES, rebuild.configured),
+    "releases": (releases.KIND, releases.SCHEDULE_MINUTES, releases.configured),
 }
 
 

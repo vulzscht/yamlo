@@ -75,6 +75,18 @@ class Settings:
     navidrome_url: str = ""
     navidrome_user: str = ""
     navidrome_password: str = field(default="", repr=False)
+    # Prowlarr: a search for a new release over its indexers. The key is sent
+    # to that address only, never shown. `prowlarr_indexers`: the ids of the
+    # ones to ask (none: every one that has music)
+    prowlarr_url: str = ""
+    prowlarr_api_key: str = field(default="", repr=False)
+    prowlarr_indexers: tuple[int, ...] = ()
+    # qBittorrent, which a found release is sent to, and the category that
+    # puts it into the downloads folder. No user: it asks for no login here
+    qbittorrent_url: str = ""
+    qbittorrent_user: str = ""
+    qbittorrent_password: str = field(default="", repr=False)
+    qbittorrent_category: str = ""
     # the Lidarr intake: Lidarr's media folder (hard links to what the torrent
     # client seeds from the downloads folder). Both set: the `intake`
     # schedule runs; either unset: it is off
@@ -137,6 +149,13 @@ def load() -> Settings:
         navidrome_url=os.environ.get("YAMLO_NAVIDROME_URL", "").strip().rstrip("/"),
         navidrome_user=os.environ.get("YAMLO_NAVIDROME_USER", "").strip(),
         navidrome_password=os.environ.get("YAMLO_NAVIDROME_PASSWORD", ""),
+        prowlarr_url=os.environ.get("YAMLO_PROWLARR_URL", "").strip().rstrip("/"),
+        prowlarr_api_key=os.environ.get("YAMLO_PROWLARR_API_KEY", "").strip(),
+        prowlarr_indexers=tuple(int(p) for p in os.environ.get("YAMLO_PROWLARR_INDEXERS", "").split(",") if p.strip()),
+        qbittorrent_url=os.environ.get("YAMLO_QBITTORRENT_URL", "").strip().rstrip("/"),
+        qbittorrent_user=os.environ.get("YAMLO_QBITTORRENT_USER", "").strip(),
+        qbittorrent_password=os.environ.get("YAMLO_QBITTORRENT_PASSWORD", ""),
+        qbittorrent_category=os.environ.get("YAMLO_QBITTORRENT_CATEGORY", "").strip(),
         intake_dir=_path("YAMLO_INTAKE_DIR"),
         downloads_dir=_path("YAMLO_DOWNLOADS_DIR"),
         play_dir=_path("YAMLO_PLAY_DIR"),
