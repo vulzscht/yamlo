@@ -54,14 +54,13 @@
   {{ how([
   "Each block is one artist you know with all of its downloads folders. Click it to open it: a line says whether the last comparison covered that folder, and whether files came or went in it since. Artists with something left to compare come first, in orange.",
   "<b>Compare</b> takes all the folders of the block together. It holds each release against the artist's old folder and the library, track by track, and changes nothing.",
-  "A folder without an artist waits at the bottom: type the artist, and press <b>compare</b>. From then on it stands in that artist's block.",
+  "<b>Various Artists</b> holds soundtracks and compilations, and every folder without an artist. They are held against the whole library, album by album: an import files them under many names. If a folder there is one artist's after all, type the name beside it and press <b>compare as artist</b>.",
   "On the artist's page, choose what to <b>bring in</b> and which old releases to <b>drop</b>.",
   "Then run the artist on <a href='/queue'>Queue</a>."],
   note="Releases come in as hard links: they take no space, and the torrents go on seeding.") }}
   {% if not configured %}<p class="bad">No music root, work dir or downloads folder.</p>{% else %}
   <datalist id="artists">{% for n in artists %}<option value="{{ n }}">{% endfor %}</datalist>
-  <div class="bar"><h2>Artists ({{ by_artist|length }})</h2>{% if by_artist %}<button type="button" id="all">Open all</button>{% endif %}</div>
-  {% for b in by_artist %}
+  {% macro block(b) %}
   <section class="artist">
     <details data-key="{{ b.artist }}">
     <summary><h3><a href="/downloads/{{ b.artist|urlencode }}">{{ b.artist }}</a></h3>
@@ -69,17 +68,22 @@
       {% if b.comparing %}<span class="muted">being compared now</span>{% endif %}</summary>
     {% if b.summary %}{% set s = b.summary %}<div class="numbers muted">{{ s.releases }} release{{ "" if s.releases == 1 else "s" }} · {% if every and s.every is defined %}{{ s.every }} pressing{{ "" if s.every == 1 else "s" }} to bring in{% else %}{{ s.picked }} worth bringing in{% endif %} · {{ s.new_tracks }} new track{{ "" if s.new_tracks == 1 else "s" }}{% if s.here %} · {{ s.here }} brought in{% endif %}{% if s.old %} · {{ s.old }} old release{{ "" if s.old == 1 else "s" }}{% endif %}</div>{% endif %}
     {{ lines(b) }}
+    <button type="button" data-move="{{ b.artist }}" data-various="{{ "" if b.various else "1" }}">{{ "move to Artists" if b.various else "move to Various Artists" }}</button>
     </details>
     <button type="button" data-artist="{{ b.artist }}" data-also='{{ b.also|tojson }}'{% if b.new or b.changed %} class="choose"{% endif %}>{{ label(b) }}</button>
   </section>
-  {% endfor %}
-  {% if no_artist %}
+  {% endmacro %}
+  {% set single = by_artist|rejectattr("various")|list %}{% set many = by_artist|selectattr("various")|list %}
+  <div class="bar"><h2>Artists ({{ single|length }})</h2>{% if by_artist %}<button type="button" id="all">Open all</button>{% endif %}</div>
+  {% for b in single %}{{ block(b) }}{% endfor %}
+  {% if many or no_artist %}
   <details id="without" data-key="/" open>
-  <summary><h2>No artist yet ({{ no_artist|length }})</h2></summary>
-  <div class="wrap"><table>
-    <tr><th>Folder</th><th>Artist</th></tr>
-    {% for f in no_artist %}<tr><td>{{ f }}</td><td class="nowrap"><form data-folder="{{ f }}"><input type="text" name="artist" list="artists" maxlength="100" required aria-label="Artist of {{ f }}"> <button>compare</button></form></td></tr>{% endfor %}
-  </table></div>
+  <summary><h2>Various Artists ({{ many|length + no_artist|length }})</h2></summary>
+  {% for b in many %}{{ block(b) }}{% endfor %}
+  {% if no_artist %}<div class="wrap"><table>
+    <tr><th>Not compared yet</th><th></th><th>Or one artist's</th></tr>
+    {% for f in no_artist %}<tr><td>{{ f }}</td><td><button type="button" data-collection="{{ names[f] }}" data-folder="{{ f }}" aria-label="Compare {{ f }}">compare</button></td><td class="nowrap"><form data-folder="{{ f }}"><input type="text" name="artist" list="artists" maxlength="100" required aria-label="Artist of {{ f }}"> <button>compare as artist</button></form></td></tr>{% endfor %}
+  </table></div>{% endif %}
   </details>{% endif %}
   {% if by_artist and folders %}
   <h2>A folder under the wrong artist?</h2>
@@ -96,9 +100,9 @@
     if (!r.ok) { say(j.detail || r.status, true); return null; }
     return j.task;
   }
-  async function compare(artist, also) {
+  async function compare(artist, also, various = false) {
     const at = encodeURIComponent(artist);
-    if (await post(`/api/v1/downloads/${at}/compare`, { also })) location.href = `/downloads/${at}`;
+    if (await post(`/api/v1/downloads/${at}/compare`, { also, various })) location.href = `/downloads/${at}`;
   }
   // which blocks are open is kept in this browser
   const KEPT = "yamlo.downloads.open", blocks = [...document.querySelectorAll("details[data-key]")];
@@ -115,6 +119,12 @@
   if (all) all.onclick = () => { const open = !cards.every(d => d.open); cards.forEach(d => { d.open = open; }); };
   word();
   document.querySelectorAll("button[data-artist]").forEach(b => b.onclick = () => compare(b.dataset.artist, JSON.parse(b.dataset.also)));
+  document.querySelectorAll("button[data-collection]").forEach(b => b.onclick = () => compare(b.dataset.collection, [b.dataset.folder], true));
+  document.querySelectorAll("button[data-move]").forEach(b => b.onclick = async () => {
+    const r = await fetch(`/api/v1/downloads/${encodeURIComponent(b.dataset.move)}/various`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ various: !!b.dataset.various }) });
+    if (r.ok) location.reload(); else say((await r.json().catch(() => ({}))).detail || r.status, true);
+  });
   document.querySelectorAll("form[data-folder]").forEach(f => f.onsubmit = e => {
     e.preventDefault();
     compare(f.elements.artist.value.trim(), [f.dataset.folder || f.elements.folder.value]);

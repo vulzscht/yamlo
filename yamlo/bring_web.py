@@ -9,6 +9,9 @@ an artist lacks, bringing them in as hard links, and giving up old ones.
                                               or one copy of each album
   POST /api/v1/downloads/{artist}/compare     {"also"?: folders of the
                                               downloads to count in}: reads only
+  POST /api/v1/downloads/{artist}/various     {"various": bool}: a collection, held
+                                              against the whole library, or an
+                                              artist (various.py)
   POST /api/v1/downloads/{artist}/bring       {"bring": [...], "drop": [...]}
   POST /api/v1/downloads/{artist}/put-back    {"folder"}
 
@@ -24,7 +27,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from . import bring, bring_folders, db, spares, tasks
+from . import bring, bring_folders, db, spares, tasks, various
 from .review import Refused
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -32,6 +35,11 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 class CompareBody(BaseModel):
     also: list[str] = Field([], max_length=5000)
+    various: bool = False
+
+
+class VariousBody(BaseModel):
+    various: bool
 
 
 class ChoiceBody(BaseModel):
@@ -122,8 +130,8 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     def listing(c) -> dict:
         if not bring.configured(settings):
-            return {"configured": False, "every": False, "by_artist": [], "no_artist": [], "folders": [], "artists": [],
-                    "compared": [], "open": []}  # fmt: skip
+            return {"configured": False, "every": False, "by_artist": [], "no_artist": [], "names": {},
+                    "folders": [], "artists": [], "compared": [], "open": []}  # fmt: skip
         waiting = open_tasks(c)
         out = bring_folders.listing(c, settings, stamps, comparing(waiting))
         done = [
@@ -181,8 +189,9 @@ def register(app: FastAPI, settings, status, who) -> None:
         """`by_artist`: for each artist the folders at the top of the downloads,
         each `not compared`, `changed` since, `compared`, or `unchecked` (the
         disk was slow: ask again), with its number of releases; `also` is what
-        to send to `compare` so that none is left out. `no_artist`: the folders
-        no artist has. `folders`: every folder with the artist its name holds.
+        to send to `compare` so that none is left out; `various` says that it
+        is a collection, not an artist. `no_artist`: the folders no artist has,
+        and `names` what to compare each as with `various`. `folders`: every folder with the artist its name holds.
         `compared`: the artists compared so far."""
         c = conn()
         try:
@@ -225,7 +234,8 @@ def register(app: FastAPI, settings, status, who) -> None:
 
     @app.post("/api/v1/downloads/{artist}/compare")
     def api_compare(artist: str, body: CompareBody, request: Request) -> dict:
-        """Queue the comparison. It only reads. `also` is kept for the next one."""
+        """Queue the comparison. It only reads. `also` is kept for the next one.
+        `various`: this is a collection from now on (see `various` below)."""
         known(artist)
         for f in body.also:
             if f not in bring.top_folders(settings):
@@ -237,12 +247,27 @@ def register(app: FastAPI, settings, status, who) -> None:
             c.execute("INSERT INTO brings (artist, also, updated) VALUES (?, ?, ?)"
                       " ON CONFLICT (artist) DO UPDATE SET also = excluded.also",
                       (artist, json.dumps(also, ensure_ascii=False), db.now()))  # fmt: skip
+            if body.various:
+                various.mark(c, artist, True, who(request))
             for t in open_tasks(c, artist):
                 if t["kind"] == bring.COMPARE and t["state"] == "queued":
                     return {"task": t["task"]}
             return {"task": tasks.enqueue(c, bring.COMPARE, {"artist": artist}, who=who(request))}
         finally:
             c.close()
+
+    @app.post("/api/v1/downloads/{artist}/various")
+    def api_various(artist: str, body: VariousBody, request: Request) -> dict:
+        """Whether the name is a collection: soundtracks, a compilation. Its
+        block moves to Various Artists, and its next comparison looks in the
+        whole library, album by album, instead of under one name."""
+        known(artist)
+        c = conn()
+        try:
+            various.mark(c, artist, body.various, who(request))
+        finally:
+            c.close()
+        return {"various": body.various}
 
     @app.post("/api/v1/downloads/{artist}/bring")
     def api_bring(artist: str, body: BringBody, request: Request) -> dict:

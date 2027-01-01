@@ -6,7 +6,9 @@ known-artists`), since the queue also holds folders that are a genre or a pile
 to sort, and whoever was compared by hand. Without a list, all of the queue.
 
 An artist's folders are those the last comparison took in, those added by
-hand, and those whose name holds the artist's. Each is one of:
+hand, and those whose name holds the artist's, unless a person gave the folder
+to another. Collections (various.py) stand in a section of their own, and with
+them the folders no artist has. Each folder is one of:
 
   not compared   no comparison of this artist took it in
   changed        files came or went in it after the comparison
@@ -28,7 +30,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 
-from . import bring, tasks
+from . import bring, tasks, various
 
 KEEP = 60.0  # seconds a stamp counts as fresh
 BUDGET = 2.0  # seconds a page waits for stamps
@@ -102,6 +104,14 @@ def by_name(artists: list[str], folders: list[str]) -> dict[str, str]:
     return out
 
 
+def collection_name(settings, folder: str, artists: list[str], collections: set[str]) -> str:
+    """What a folder without an artist is compared as: its name without the
+    trimmings, or as it is when an artist is called that."""
+    name = various.name_of(folder)
+    taken = {bring.norm(a) for a in artists if a not in collections}
+    return name if bring.norm(name) not in taken | {""} and bring.good_name(settings, name) else folder
+
+
 def _stored(conn) -> dict[str, dict]:
     """What the page needs of each comparison: the results themselves are big."""
     rows = conn.execute(
@@ -138,13 +148,16 @@ def _seconds(updated: str) -> float:
 
 def listing(conn, settings, stamps: Stamps, comparing: set[str] = frozenset(), only: str | None = None) -> dict:
     """`by_artist`: a block per artist with its folders, those to compare
-    first; `folders`: every folder with the artist its name holds; `no_artist`:
-    the folders in no block. With `only`, that artist's block alone."""
+    first, `various` for a collection; `folders`: every folder with the artist
+    its name holds; `no_artist`: the folders in no block, and in `names` what
+    each would be called as a collection. With `only`, that artist's block
+    alone."""
     folders, artists, rows = bring.top_folders(settings), names(conn, settings), _stored(conn)
     named = by_name(artists, folders)
     theirs = {a: {*r["tops"], *r["also"]} for a, r in rows.items()}
+    given = {f for r in rows.values() for f in r["also"]}
     for f, a in named.items():
-        if a:
+        if a and (f not in given or f in theirs.get(a, ())):
             theirs.setdefault(a, set()).add(f)
     if only is not None:
         theirs = {only: theirs.get(only, set())}
@@ -155,7 +168,7 @@ def listing(conn, settings, stamps: Stamps, comparing: set[str] = frozenset(), o
             path = os.path.join(down, f)
             want[path] = max(want.get(path, 0.0), _seconds(rows[a]["updated"]))
     got = stamps.get(want)
-    blocks = []
+    blocks, collections = [], set(various.groups(conn))
     for a, fs in theirs.items():
         row = rows.get(a, NONE)
         if not fs and not row["updated"] and only is None:
@@ -169,8 +182,11 @@ def listing(conn, settings, stamps: Stamps, comparing: set[str] = frozenset(), o
             "new": states["not compared"], "changed": states["changed"],
             # what a comparison would not find by the artist's name
             "also": [f for f in fs if not bring.holds(f, a)], "comparing": a in comparing,
+            "various": a in collections,
         })  # fmt: skip
     blocks.sort(key=lambda b: (not (b["new"] or b["changed"]), b["artist"].casefold(), b["artist"]))
     held = {f for fs in theirs.values() for f in fs}
-    return {"by_artist": blocks, "artists": artists, "no_artist": [f for f in folders if f not in held],
+    loose = [f for f in folders if f not in held]
+    return {"by_artist": blocks, "artists": artists, "no_artist": loose,
+            "names": {f: collection_name(settings, f, artists, collections) for f in loose},
             "folders": [{"folder": f, "artist": a} for f, a in named.items()]}  # fmt: skip
