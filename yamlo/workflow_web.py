@@ -75,7 +75,8 @@ SCHEME = [
             " their store."),
         box("14", "Review", "With no sure match, a possible fake or a disc that cannot play whole, you decide; then"
             " steps 11 to 13 run.", "/review"),
-        box("15", "Tidy", "Empty folders go.", "/queue"),
+        box("15", "Tidy", "Empty folders go, and so do leftover files in the artist's folder that your downloads"
+            " still have.", "/queue"),
         box("16", "Navidrome", "The music server scans the library and the album is there to play.", "/navidrome"),
     ]},
 ]  # fmt: skip

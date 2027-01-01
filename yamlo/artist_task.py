@@ -19,14 +19,16 @@ pipeline's options: accept_decode, as_is, sets, plugins, identify, plan.
 The artist's status after a run: `imported` when every album went into the
 library, `parked` when some wait in the inbox for a person. Those get their
 review cards here, and an `identify` task looks for their releases
-(cards.py). Navidrome is asked to look for new files.
+(cards.py). A `leftovers` task then clears the artist's folder of what the
+downloads have too (leftovers.py), and Navidrome is asked to look for new
+files.
 """
 
 import json
 import logging
 import os
 
-from . import cards, db, navidrome, tasks
+from . import cards, db, leftovers, navidrome, tasks
 from .pipeline import STEPS, Locked, Options, Pipeline, Stop, lock, lock_holder
 
 log = logging.getLogger("yamlo.artist")
@@ -127,6 +129,8 @@ def finish(run: tasks.Run) -> dict:
         return {"status": status, "stops": st.get("stops", [])}
     parked = p.parked()
     set_artist(run.conn, p.artist, "parked" if parked else "imported", st.get("note", ""))
+    if os.path.isdir(p.src):  # a task of its own: this one could not be taken up again without the folder
+        tasks.enqueue(run.conn, leftovers.KIND, {"artist": p.artist}, who=run.task["who"])
     return {"status": status, "parked": parked, "note": st.get("note", ""), **made}
 
 

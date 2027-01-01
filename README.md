@@ -16,15 +16,18 @@ yamlo does what beets alone does not:
 - keeps a review queue for what it cannot decide, a cover review, a doubles
   view, and undo for every import;
 - never deletes on its own, but for a spare copy beside a sound FLAC of the
-  same track (listed): a person runs every delete.
+  same track, and, after an import, a second name of a file the downloads
+  still have (both listed): a person runs every other delete.
 
 **Status: phase 2, in progress.** The library work runs as a package
 (`yamlo artist <folder>`: decode, spectrum, normalise, spare copies, manifest,
 the tagger, identify, whole discs, check, extras, torrents, park, tidy) and as a worker task,
-one step at a time. The Review page (`/review`) shows each album the tagger
-did not take with its verdict and candidates (an import makes the cards of
-what it parked and looks up their releases); a person picks there, and the
-import, undo and reimport run as tasks. The Covers page (`/covers`) lists
+one step at a time. After that task, what is left in the artist's folder
+goes when it is the very same file as one in the downloads folder, and the
+folder with it; a file that is only there stays. The Review page (`/review`)
+shows each album the tagger did not take with its verdict and candidates (an
+import makes the cards of what it parked and looks up their releases); a
+person picks there, and the import, undo and reimport run as tasks. The Covers page (`/covers`) lists
 odd covers first (no cover, far from square, over 20 MB, one image on albums
 of other titles, no Cover Art Archive front) and replaces one from the
 album's own images, a sleeve's front panel, the Cover Art Archive (by the

@@ -176,7 +176,7 @@ def test_an_import_ends_with_the_cards_of_what_it_parked(lab):
     folder, _ = park(tmp, "Band A", "One")
     said = []
     p = SimpleNamespace(artist="Band A", opts=Options(), say=said.append, finish=lambda: "ok",
-                        read_status=lambda: {"note": "n"}, parked=lambda: 1)  # fmt: skip
+                        read_status=lambda: {"note": "n"}, parked=lambda: 1, src=str(tmp / "gone"))  # fmt: skip
     tid = tasks.enqueue(conn, "artist", {"artist": "Band A"}, who="alice")
     out = artist_task.finish(tasks.Run(conn, tasks.get(conn, tid), {"artist": "Band A"}, s, {"p": p}))
     assert out["parked"] == 1 and out["cards"] == 1 and said == ["cards: 1 albums wait on the review page"]
