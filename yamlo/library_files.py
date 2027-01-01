@@ -351,6 +351,33 @@ def has_audio(path: str) -> bool:
     return False
 
 
+def bare(folder: str) -> list[str] | None:
+    """What a folder holds when that is system clutter at most; None when
+    there is more in it."""
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return None
+    ok = all(
+        (e in CLUTTER_DIRS and os.path.isdir(os.path.join(folder, e)))
+        or (clutter(e) and os.path.isfile(os.path.join(folder, e)))
+        for e in entries
+    )
+    return entries if ok else None
+
+
+def drop_bare(folder: str) -> list[str] | None:
+    """A bare folder goes, clutter and all; what was in it, or None when it
+    stays."""
+    entries = bare(folder)
+    if entries is not None:
+        for e in entries:
+            q = os.path.join(folder, e)
+            shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
+        os.rmdir(folder)
+    return entries
+
+
 def tidy(roots: list[str], store: str, out_dir: str, apply: bool = True, delete_torrents: bool = False) -> Counter:
     """Empty folders and left-over .torrent files under the roots.
 
@@ -391,20 +418,8 @@ def tidy(roots: list[str], store: str, out_dir: str, apply: bool = True, delete_
                     rows.append(["redundant", p, h, name])
             if dp == root:
                 continue
-            try:
-                entries = os.listdir(dp)
-            except OSError:
-                continue
-            if all(
-                (e in CLUTTER_DIRS and os.path.isdir(os.path.join(dp, e)))
-                or (clutter(e) and os.path.isfile(os.path.join(dp, e)))
-                for e in entries
-            ):
-                if apply:
-                    for e in entries:
-                        q = os.path.join(dp, e)
-                        shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
-                    os.rmdir(dp)
+            entries = drop_bare(dp) if apply else bare(dp)
+            if entries is not None:
                 removed.append([dp, " ".join(sorted(entries))])
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "tidy-empty.tsv"), "a", encoding="utf-8", newline="") as fh:

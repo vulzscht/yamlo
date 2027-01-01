@@ -38,6 +38,7 @@ from . import (
     deletes,  # noqa: F401  (registers the delete kinds)
     doubles,  # noqa: F401  (registers doubles-plan and the doubles delete kinds)
     intake,  # noqa: F401  (registers the intake kind)
+    leftovers,  # noqa: F401  (registers the leftovers kind)
     navidrome,  # noqa: F401  (registers the navidrome-scan kind)
     picks,  # noqa: F401  (registers the import-picks kind)
     play,
