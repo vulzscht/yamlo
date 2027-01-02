@@ -84,6 +84,14 @@ the Downloads page when it is done. Nothing is downloaded but what a person
 (or a program with a write token) picks. The addresses Prowlarr answers with
 hold keys, so they never leave the server.
 
+The Disc images page (`/swaps`, from Downloads) finds albums the library has as
+single tracks whose disc image, with its cue sheet, lies in the downloads. An
+album fits when every track's audio is the image's to the bit, or when the image
+is another rip of the same CD: the catalogue number is in its path and the track
+lengths agree. Lengths alone are not enough. Each album a person ticks becomes a
+delete on `/deletes`; running it links the image into the library, checks it
+there, hands over the cover, scans and rip logs, and only then the tracks go.
+
 The Downloads page (`/downloads`) stands by artist: a block, closed until it
 is clicked, with all of the artist's downloads folders, and one button that compares them together. Each
 folder's line says when it was compared and how many releases it has, that

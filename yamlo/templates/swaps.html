@@ -1,0 +1,93 @@
+{% from "_how.html" import how -%}
+{% from "_ui.html" import menu -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlo disc images</title>
+  <style>
+    :root { --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b6b; --line: #e3e3e0; --bad: #b42318; --ok: #067647; --warn: #b54708; --btn: #f0f0ee; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #ececea; --bg: #161615; --muted: #9a9a97; --line: #2e2e2c; --bad: #f97066; --ok: #47cd89; --warn: #fdb022; --btn: #242423; }
+    }
+    body { font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px 16px; }
+    main { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 26px 0 2px; }
+    a { color: inherit; }
+    .muted { color: var(--muted); } .bad { color: var(--bad); } .ok { color: var(--ok); }
+    input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: middle; }
+    .row { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+    .row label { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+    .row .facts { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .row .from { box-sizing: border-box; flex: 1 0 100%; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; padding-left: 22px; }
+  </style>
+</head>
+<body>
+{{ menu("/downloads") }}
+{% macro group(title, text, rows) %}{% if rows %}
+<section>
+  <h2><label><input type="checkbox" data-all autocomplete="off">{{ title }} ({{ rows|length }}, {{ "%.1f"|format(rows|sum(attribute="bytes") / 1e9) }} GB)</label></h2>
+  <p class="muted">{{ text }}</p>
+  {% for r in rows %}<div class="row">
+    <label><input type="checkbox" autocomplete="off" data-album="{{ r.id }}" data-bytes="{{ r.bytes }}"{% if r.delete or r.planning %} disabled{% endif %}><b>{{ r.artist }}</b> · {{ r.album }}{% if r.year %} ({{ r.year }}){% endif %}{% if r.number %} <span class="muted">{{ r.number }}</span>{% endif %}</label>
+    <span class="facts">{% if r.delete %}<a class="ok" href="/deletes#delete-{{ r.delete }}">planned</a> · {% elif r.planning %}being planned · {% endif %}{{ r.tracks }} tracks · {{ r.formats }} · {{ "%.2f"|format(r.bytes / 1e9) }} GB</span>
+    {% for i in r.images %}<span class="from">{{ i }}</span>{% endfor %}
+  </div>{% endfor %}
+</section>
+{% endif %}{% endmacro %}
+<main>
+  <h1>Disc images for split albums</h1>
+  <p class="muted"><a href="/">yamlo</a> · <a href="/downloads">Downloads</a> · albums the library has as tracks, whose disc image is in the downloads{% if d.images is not none %} · {{ "{:,}".format(d.images) }} images looked at {{ d.looked[:16]|replace("T", " ") }} UTC{% endif %}</p>
+  <div class="tools">{% if d.configured %}{% if d.albums %}<button class="main" type="button" id="plan" disabled>plan the ticked (0)</button>{% endif %}
+    <button type="button" id="look"{% if d.looking %} disabled{% endif %}>look through the downloads</button>{% endif %}
+    <span id="msg" class="{{ "bad" if d.trouble and not d.looking else "muted" }}" role="status">{% if d.looking %}looking (task {{ d.looking }}); the first time takes a while{% elif d.trouble %}the last look: {{ d.trouble }}{% endif %}</span></div>
+  {{ how([
+  "<b>Look through the downloads</b> reads every disc image there and holds it against the library. It changes nothing.",
+  "Tick albums and <b>plan the ticked</b>. Each becomes a plan on <a href='/deletes'>Deletes</a>.",
+  "Run the plan there. The image goes into the library first and is checked; only then the split tracks go.",
+  "The new album keeps the names, the release, the cover, the scans and the rip logs."],
+  note="The image comes in as a hard link: it takes no space, and the torrent goes on seeding.") }}
+  {% if not d.configured %}<p class="bad">No music root, work dir or downloads folder.</p>{% endif %}
+  {{ group("The same sound", "Every track is the image's, to the bit.", d.albums|selectattr("same", "equalto", "sound")|list) }}
+  {{ group("Another rip of the same CD", "The catalogue number and the track lengths agree; the sound is not the same to the bit.", d.albums|selectattr("same", "equalto", "number")|list) }}
+  {% if d.configured and not d.albums and not d.looking %}<p class="muted">{{ "No album to replace." if d.looked else "Not looked yet." }}</p>{% endif %}
+  {% for why, n in d.left_out.items() %}<p class="muted">{{ n }} more stay{{ "s" if n == 1 }}: {{ why }}</p>{% endfor %}
+</main>
+<script>
+  const msg = document.getElementById("msg"), plan = document.getElementById("plan");
+  const ticks = [...document.querySelectorAll("input[data-album]")];
+  const say = (text, bad) => { msg.textContent = text; msg.className = bad ? "bad" : "muted"; };
+  function show() {
+    const on = ticks.filter(t => t.checked), gb = on.reduce((n, t) => n + +t.dataset.bytes, 0) / 1e9;
+    if (plan) { plan.disabled = !on.length; plan.textContent = `plan the ticked (${on.length}${on.length ? `, ${gb.toFixed(1)} GB` : ""})`; }
+    document.querySelectorAll("input[data-all]").forEach(a => {
+      const mine = [...a.closest("section").querySelectorAll("input[data-album]:enabled")], n = mine.filter(t => t.checked).length;
+      a.disabled = !mine.length; a.checked = !!n && n === mine.length; a.indeterminate = !!n && n < mine.length;
+    });
+  }
+  document.querySelectorAll("input[data-all]").forEach(a => a.onchange = () => {
+    a.closest("section").querySelectorAll("input[data-album]:enabled").forEach(t => { t.checked = a.checked; });
+    show();
+  });
+  ticks.forEach(t => { t.onchange = show; });
+  async function post(url, body) {
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { say(j.detail || r.status, true); return null; }
+      return j;
+    } catch (e) { say(e.message, true); return null; }
+  }
+  const look = document.getElementById("look");
+  if (look) look.onclick = async () => { look.disabled = true; if (await post("/api/v1/swaps/look")) location.reload(); else look.disabled = false; };
+  if (plan) plan.onclick = async () => {
+    plan.disabled = true;
+    const j = await post("/api/v1/swaps/plan", { albums: ticks.filter(t => t.checked).map(t => +t.dataset.album) });
+    if (j) { ticks.forEach(t => { t.checked = false; }); show(); say(`${j.tasks.length} being planned; they come up on Deletes`); } else show();
+  };
+  show();
+</script>
+</body>
+</html>

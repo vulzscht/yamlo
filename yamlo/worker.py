@@ -48,6 +48,7 @@ from . import (
     split_pair,  # noqa: F401  (registers the split-pair kind)
     splits,  # noqa: F401  (registers the split-albums and set-albumartist kinds)
     suspects,  # noqa: F401  (registers the library-check kind)
+    swaps,  # noqa: F401  (registers the swaps-look kind and the image-swap delete kind)
     tasks,
 )
 from .identify import task as _identify_task  # noqa: F401  (registers the identify kind)

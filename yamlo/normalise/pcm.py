@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
 
 from mutagen.flac import FLAC
 
@@ -186,6 +187,37 @@ def check_track(codec: str, path: str, want_md5: str, want_frames: int, work: st
             f"{os.path.basename(path)}: decodes to {frames} frames MD5 {md5}, want {want_frames} / {want_md5}"
         )
     return md5
+
+
+def range_md5s(path: str, starts: list[int]) -> tuple[int, list[str], str]:
+    """(bits, the MD5 of each track's PCM, the same of the first track with
+    what lies before it) of a file whose tracks start at these cue frames.
+    Decoded as a stream: nothing is written, and little is held."""
+    rate, ch, bits = probe(path)
+    if bits not in DEPTHS:
+        raise RuntimeError(f"{bits}-bit source: not handled")
+    if any(s * rate % 75 for s in starts):
+        raise RuntimeError(f"{rate} Hz: a cue frame is not a whole sample")
+    at = [s * rate // 75 * ch * bits // 8 for s in starts]
+    ranges = [(0, at[1] if len(at) > 1 else None), *zip(at, [*at[1:], None], strict=True)]
+    sums, pos = [hashlib.md5() for _ in ranges], 0
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-xerror", "-i", path, "-map", "0:a:0",
+           "-c:a", f"pcm_s{bits}le", "-f", f"s{bits}le", "-"]  # fmt: skip
+    with tempfile.TemporaryFile() as err, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err) as p:
+        while data := p.stdout.read(1 << 20):
+            end = pos + len(data)
+            for h, (a, b) in zip(sums, ranges, strict=True):
+                if a < end and (b is None or b > pos):
+                    h.update(data[max(a - pos, 0) : end - pos if b is None else min(b, end) - pos])
+            pos = end
+        rc = p.wait()
+        err.seek(0)
+        said = err.read(300).decode("utf-8", "replace").strip()
+    if rc != 0 or said:
+        raise RuntimeError(f"ffmpeg: {said or rc}")
+    if at[-1] >= pos:
+        raise RuntimeError("its last track starts after it ends")
+    return bits, [h.hexdigest() for h in sums[1:]], sums[0].hexdigest()
 
 
 def pcm_md5(path: str, work: str) -> str:
