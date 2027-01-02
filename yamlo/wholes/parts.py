@@ -156,6 +156,15 @@ def _image(dp: str, name: str, cues: list[dict], duration: float, error: str) ->
     return part
 
 
+def images_in(folder: str) -> list[Part]:
+    """The disc images right in one folder, whatever lies beside them."""
+    names = sorted(e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False))
+    audio = audio_names(names)
+    facts = {n: file_facts(os.path.join(folder, n)) for n in audio}
+    found = find_images(folder, names, audio, facts)
+    return [_image(folder, n, found[n], facts[n].duration, facts[n].error) for n in sorted(found, key=natural)]
+
+
 def read(unit: str) -> Release | None:
     """The release as a whole-disc one, or None: no disc image, or only
     images whose tracks are there already split."""

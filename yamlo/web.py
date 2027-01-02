@@ -37,6 +37,7 @@ from . import (
     releases_web,
     review_web,
     spares_web,
+    swaps_web,
     tasks,
     tokens,
     workflow_web,
@@ -284,6 +285,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     workflow_web.register(app, settings, status, who)
     spares_web.register(app, settings, status, who)
     releases_web.register(app, settings, status, who)
+    swaps_web.register(app, settings, status, who)
 
     # ---- agent tokens: a person's session only (the guard keeps tokens out)
 

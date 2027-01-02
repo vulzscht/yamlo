@@ -337,6 +337,18 @@ MIGRATIONS = [
     );
     CREATE INDEX new_releases_date ON new_releases (date);
     """,
+    """
+    CREATE TABLE swap_folders (
+        folder TEXT PRIMARY KEY,
+        stamp TEXT NOT NULL,
+        images TEXT NOT NULL
+    );
+    CREATE TABLE swaps (
+        album INTEGER PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated TEXT NOT NULL
+    );
+    """,
 ]
 
 
